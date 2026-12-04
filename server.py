@@ -186,9 +186,12 @@ def apply_settings(body):
             disk["agents"].setdefault(k, {}).update(upd)
         save_cfg(disk)
         # 写盘成功后再改内存：智能体和调度器引用的是同一批 dict，原地更新马上生效
+        language_changed = "language" in new and new["language"] != ui_language()
         CFG.update(new)
         for k, upd in agent_new.items():
             CFG["agents"][k].update(upd)
+    if language_changed:
+        threading.Thread(target=sync_project_titles, daemon=True).start()
     restart = []
     if SERVER_PORT and current_settings()["port"] != SERVER_PORT:
         restart.append("port")
@@ -262,6 +265,24 @@ def auth_watcher(interval=600, sleep=time.sleep, once=False):
         if once:
             return
         sleep(interval)
+
+
+_PROJECT_TITLES_LOCK = threading.Lock()
+
+
+def sync_project_titles():
+    """对已存在的项目尽力同步客户端显示名，按当前设置串行处理快速切换。"""
+    with _PROJECT_TITLES_LOCK:
+        for a in AGENTS.values():
+            sync = getattr(a, "sync_project_title", None)
+            if not sync or a.PLUGIN or not a.cfg.get("register_project", True):
+                continue
+            folder = a.project_path()
+            if folder and os.path.isdir(folder):
+                try:
+                    sync(folder)
+                except Exception as exc:
+                    log(f"同步 {a.key} 项目名称失败：{exc}")
 
 
 def project_watcher():

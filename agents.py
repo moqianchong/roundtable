@@ -837,6 +837,7 @@ class Agent:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
+        self.app_config = {}  # build_agents 绑定正在使用的配置；界面切换语言时原地更新
 
     def find(self) -> str | None:
         raise NotImplementedError
@@ -864,7 +865,8 @@ class Agent:
                 "available": d["installed"], "path": d["path"], "note": d["note"],
                 "running": d["running"], "running_note": d["running_note"],
                 "models": self.models(), "default_model": self.default_model(),
-                "auth": d["auth"], "cancel": self.CANCEL, "plugin": self.PLUGIN}
+                "auth": d["auth"], "cancel": self.CANCEL, "plugin": self.PLUGIN,
+                "project_name": self.project_name() if self.PROJECT_NAME and not self.PLUGIN else None}
 
     # ---------- 登录状态 ----------
     def check_login(self, timeout=30):
@@ -978,15 +980,18 @@ class Agent:
         return (not os.path.isdir(os.path.join(ROOT, self.PROJECT_FOLDER))
                 and os.path.isdir(os.path.join(ROOT, self.LEGACY_PROJECT_FOLDER)))
 
+    def project_path(self):
+        """会话归属的路径。查询或翻译显示名时不创建目录。"""
+        folder = self.LEGACY_PROJECT_FOLDER if self._legacy_in_use() else self.PROJECT_FOLDER
+        return self.cfg.get("project_dir") or (os.path.join(ROOT, folder) if folder else None)
+
     def project_dir(self, workspace):
         """智能体自己的项目文件夹（会话挂在这里）。
 
         config 里写了 project_dir 就用它；没写就用圆桌文件夹里的默认文件夹（圆桌claude 等）——
         老用户已经有改名前的旧文件夹（三方会谈claude 等）、又还没有新文件夹时，继续用旧的。
         文件夹不存在时自动建。建不了才退回共享工作区。"""
-        if self._legacy_in_use():
-            return os.path.join(ROOT, self.LEGACY_PROJECT_FOLDER)
-        d = self.cfg.get("project_dir") or (os.path.join(ROOT, self.PROJECT_FOLDER) if self.PROJECT_FOLDER else None)
+        d = self.project_path()
         if d:
             try:
                 os.makedirs(d, exist_ok=True)
@@ -998,10 +1003,19 @@ class Agent:
     def execution_dir(self, workspace):
         return _worktree() or self.project_dir(workspace)
 
+    def default_project_names(self):
+        """圆桌曾为此成员生成的标题。外部客户端里手工起的其他名称必须沿用。"""
+        if self.PLUGIN or not self.PROJECT_NAME:
+            return ()
+        return (f"圆桌 – {self.short}", f"Roundtable – {self.short}", self.PROJECT_NAME, self.LEGACY_PROJECT_NAME)
+
     def project_name(self):
-        if not self.cfg.get("project_name") and self._legacy_in_use():
-            return self.LEGACY_PROJECT_NAME or self.LEGACY_PROJECT_FOLDER
-        return self.cfg.get("project_name") or self.PROJECT_NAME or os.path.basename(self.project_dir(ROOT).rstrip("\\/"))
+        if self.cfg.get("project_name"):
+            return self.cfg["project_name"]
+        names = self.default_project_names()
+        if names:
+            return names[1] if self.app_config.get("language") == "en" else names[0]
+        return self.PROJECT_NAME or os.path.basename(self.project_dir(ROOT).rstrip("\\/"))
 
     def session_name(self, model):
         return session_title(model, getattr(_store(), "label", ""))
@@ -1546,7 +1560,12 @@ class CodexAgent(Agent):
     _assigned = set()               # 本次运行里已经挂进项目的会话
     _projects_lock = threading.Lock()
 
-    def ensure_project(self, exe, cwd, thread_id=None):
+    def sync_project_title(self, folder):
+        exe = self.find()
+        if exe:
+            self.ensure_project(exe, folder, existing_only=True)
+
+    def ensure_project(self, exe, cwd, thread_id=None, *, existing_only=False):
         """把会话挂进 Codex 桌面版里以 cwd 为根目录的项目（没有这个项目就新建）。
 
         Codex 现在按会话上记的 projectId 归组，不再按运行目录自动归，所以每个新会话都要明确挂一次：
@@ -1557,7 +1576,11 @@ class CodexAgent(Agent):
             return None
         k = os.path.normcase(os.path.realpath(cwd))
         with self._projects_lock:
-            pid = self._project_ids.get(k)
+            title = self.project_name()
+            cached_id, previous_title = self._project_ids.get(k, (None, None))
+            pid = cached_id
+            if previous_title != title:
+                pid = None  # 切换语言后按根路径查回原 ID，也识别用户在客户端手动改过的名字。
             if pid and (not thread_id or thread_id in self._assigned):
                 return pid
             try:
@@ -1581,13 +1604,25 @@ class CodexAgent(Agent):
                         if found or not cursor:
                             break
                     if not found:
+                        if existing_only:
+                            return None
                         found = (rpc.request("project/create", {
                             "idempotencyKey": "roundtable-" + uuid.uuid5(uuid.NAMESPACE_URL, k).hex,
-                            "name": self.project_name(), "roots": [{"path": os.path.realpath(cwd)}]}, 30) or {}).get("project") or {}
+                            "name": title, "roots": [{"path": os.path.realpath(cwd)}]}, 30) or {}).get("project") or {}
+                    elif (found.get("id") and found.get("name") != title
+                          and found.get("name") in self.default_project_names()):
+                        try:
+                            rpc.request("project/update", {"projectId": found["id"], "name": title}, 30)
+                        except AgentError:
+                            pass  # 旧客户端不支持修改标题时，仍用原 ID 续接。
                     pid = found.get("id")
                     if not pid:
                         return None
-                    self._project_ids[k] = pid
+                    if existing_only:
+                        if cached_id == pid:
+                            self._project_ids[k] = (pid, title)
+                        return pid  # 切界面语言不改变会话归属。
+                    self._project_ids[k] = (pid, title)
                     # 补挂：这个文件夹里还没归到任何项目的旧会话
                     try:
                         res = rpc.request("thread/list", {"cwd": [os.path.realpath(cwd)], "projectId": None, "limit": 200}, 60) or {}
@@ -2073,30 +2108,45 @@ class AntigravityAgent(Agent):
                     "打开 Antigravity、等它加载完（右上角 Gemini 变亮）再发。")
         return None
 
+    _project_lock = threading.Lock()
+
+    def sync_project_title(self, folder):
+        with self._project_lock:
+            self._find_or_create_project(folder, existing_only=True)
+
     def _project_id(self):
+        with self._project_lock:
+            return self._find_or_create_project(self.project_dir(ROOT))
+
+    def _find_or_create_project(self, folder, existing_only=False):
         """找圆桌在 Antigravity 里的项目 ID（~/.gemini/config/projects/*.json）。
 
-        先按项目名找，再按项目文件夹找（你手动建的、改过名的都认）；都没有就新建一个项目文件。"""
+        已登记的目录决定项目身份；兼容只有名称、没有目录的旧记录。"""
         name = self.project_name()
-        folder = self.project_dir(ROOT)
         want = self.folder_uri(folder).lower()
-        by_dir = None
+        by_name = None
         for f in glob.glob(os.path.join(self.PROJECTS_DIR, "*.json")):
             try:
                 with open(f, encoding="utf-8") as fh:
-                    p = json.load(fh)
+                    original = fh.read()
+                    p = json.loads(original)
             except Exception:
                 continue
             if not isinstance(p, dict):
                 continue
-            if p.get("name") == name:
-                return p.get("id")
-            for r in ((p.get("projectResources") or {}).get("resources") or []):
-                uri = ((r or {}).get("gitFolder") or {}).get("folderUri") or ""
-                if uri.lower() == want:
-                    by_dir = by_dir or p.get("id")
-        if by_dir or self.cfg.get("register_project", True) is False:
-            return by_dir
+            resources = (p.get("projectResources") or {}).get("resources") or []
+            folders = [(r["gitFolder"].get("folderUri") or "").lower() for r in resources
+                       if isinstance(r, dict) and isinstance(r.get("gitFolder"), dict)]
+            if want in folders and p.get("id"):
+                if (self.cfg.get("register_project", True) and p.get("name") != name
+                        and p.get("name") in self.default_project_names()):
+                    p["name"] = name
+                    self._write_project(f, p, original)
+                return p["id"]
+            if not folders and (p.get("name") == name or p.get("name") in self.default_project_names()):
+                by_name = by_name or p.get("id")
+        if by_name or existing_only or self.cfg.get("register_project", True) is False:
+            return by_name
         return self._create_project(name, folder)
 
     def _create_project(self, name, folder):
@@ -2104,16 +2154,28 @@ class AntigravityAgent(Agent):
         data = {"id": pid, "name": name,
                 "projectResources": {"resources": [{"gitFolder": {"folderUri": self.folder_uri(folder)}}]},
                 "permissionGrants": {"v2Migrated": True}, "settings": {}, "isWorkspaceOnly": False}
+        path = os.path.join(self.PROJECTS_DIR, pid + ".json")
+        return pid if self._write_project(path, data) else None
+
+    def _write_project(self, path, data, original=None):
+        tmp = path + "." + uuid.uuid4().hex + ".tmp"
         try:
             os.makedirs(self.PROJECTS_DIR, exist_ok=True)
-            path = os.path.join(self.PROJECTS_DIR, pid + ".json")
-            tmp = path + ".roundtable-tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
+            with open(tmp, "x", encoding="utf-8") as fh:
                 json.dump(data, fh, ensure_ascii=False, indent=2)
+            if original is not None:
+                with open(path, encoding="utf-8") as fh:
+                    if fh.read() != original:
+                        return False  # 项目同时被客户端修改，下一次使用时重新读取。
             os.replace(tmp, path)
-            return pid
+            return True
         except OSError:
-            return None
+            return False
+        finally:
+            try:
+                os.remove(tmp)
+            except FileNotFoundError:
+                pass
 
     def running(self, procs):
         # 需要 Antigravity 开着，并且它的本地服务（language_server）在运行
@@ -2429,9 +2491,10 @@ class DshProjects:
     所以桌面版开着时只记进待登记清单（data/deepseek_projects_pending.json），等它关掉后再写
     （每次 DeepSeek 回答完、以及服务每 10 分钟检查一次时都会试）。桌面版下次打开就能在项目下看到这些对话。
     """
-    def __init__(self, project_dir, title, home=None, pending_file=None):
+    def __init__(self, project_dir, title, home=None, pending_file=None, default_titles=()):
         self.project_dir = project_dir
         self.title = title
+        self.default_titles = default_titles
         self.home = home or os.path.join(os.path.expanduser("~"), ".dsh")
         self.pending_file = pending_file or os.path.join(ROOT, "data", "deepseek_projects_pending.json")
         self.lock = threading.Lock()
@@ -2558,19 +2621,19 @@ class DshProjects:
                      for w in table.values() if isinstance(w, dict)):
             return ids or ["(relocate)"]   # 旧路径的项目还在：没改完
         want = os.path.normcase(os.path.realpath(self.project_dir))
-        have = {sid for w in table.values() if os.path.normcase(os.path.realpath(w.get("path", ""))) == want
-                for sid in w.get("sessionIds", [])}
+        matching = [w for w in table.values() if os.path.normcase(os.path.realpath(w.get("path", ""))) == want]
+        if any(w.get("title") in self.default_titles and w.get("title") != self.title for w in matching):
+            return [*ids, "(title)"]
+        have = {sid for w in matching for sid in w.get("sessionIds", [])}
         return [sid for sid in ids if sid not in have]
 
-    def flush(self, running=None, keep_pending=False):
+    def flush(self, running=None, keep_pending=False, *, title_only=False):
         """把待登记的会话写进项目；返回这次写进去的会话。
 
         默认只在桌面版没开时写，写完清掉待登记清单。keep_pending=True 是后台小助手用的：
         桌面版开着也写，但清单留着，被桌面版覆盖掉就再补（见 tools/dsh_project_flush.pyw）。"""
         with self.lock:
-            ids = self._pending()
-            if not ids:
-                return []
+            ids = [] if title_only else self._pending()
             if not os.path.exists(self.file):
                 return []          # 桌面版还没初始化过项目列表；它第一次启动时会按目录自动分组
             if (self.desktop_running() if running is None else running):
@@ -2584,25 +2647,32 @@ class DshProjects:
                 return []
             if not g.get("initialized") or g.get("pendingMutation"):
                 return []          # 桌面版自己的操作还没收尾，别碰
-            moved = self._apply_relocation(table)
+            moved = self._apply_relocation(table) if ids else False
             want = os.path.normcase(os.path.realpath(self.project_dir))
             wid = next((k for k, w in table.items()
                         if os.path.normcase(os.path.realpath(w.get("path", ""))) == want), None)
             now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%03dZ" % (int(time.time() * 1000) % 1000)
+            if not ids and (wid is None or table[wid].get("title") not in self.default_titles
+                            or table[wid].get("title") == self.title):
+                return []  # 语言切换只更新已有的默认名称，不能新建项目或触碰自定义标题。
             if wid is None:
                 wid = str(uuid.uuid4())
                 table[wid] = {"path": os.path.realpath(self.project_dir), "title": self.title,
                               "sessionIds": [], "createdAt": now, "updatedAt": now}
                 g["workspaceIds"] = [wid] + [x for x in g.get("workspaceIds", []) if x != wid]
-            elif wid not in g.get("workspaceIds", []):
+            elif ids and wid not in g.get("workspaceIds", []):
                 g["workspaceIds"] = [wid] + list(g.get("workspaceIds", []))
             taken = {sid for w in table.values() for sid in w.get("sessionIds", [])}
             new = [sid for sid in ids if sid not in taken]
+            w = table[wid]
+            renamed = w.get("title") in self.default_titles and w.get("title") != self.title
+            if renamed:
+                w["title"] = self.title
+                w["updatedAt"] = now
             if new:
-                w = table[wid]
                 w["sessionIds"] = list(reversed(new)) + list(w.get("sessionIds", []))
                 w["updatedAt"] = now
-            elif keep_pending and not moved:
+            elif keep_pending and not moved and not renamed:
                 return []          # 都已经在里面了，不用写
             bak = self.file + ".bak-roundtable"
             try:
@@ -2614,10 +2684,10 @@ class DshProjects:
                 os.replace(tmp, self.file)
             except OSError:
                 return []
-            if not keep_pending:
+            if ids and not keep_pending:
                 self._save_pending([])
                 self.clear_relocation()
-            return new or (["(relocate)"] if moved else [])
+            return new or (["(relocate)"] if moved else ["(title)"] if renamed else [])
 
 
 class DeepSeekAgent(Agent):
@@ -2739,13 +2809,9 @@ class DeepSeekAgent(Agent):
         s["families"] = [{"base": b, "label": l, "short": l.replace("DeepSeek-", "").replace("-", " "),
                           "levels": self.LEVELS, "default": "high", "sep": "@", "word": "思考"} for b, l in self.FAMILIES]
         try:
-            s["pending_projects"] = len(self.projects()._pending())   # 还没挂进桌面版项目的对话数
+            s["pending_projects"] = len(self.projects(self.project_path())._pending())   # 还没挂进桌面版项目的对话数
         except Exception:
             s["pending_projects"] = 0
-        try:
-            s["project_name"] = self.project_name()   # 桌面版侧边栏里的项目名（老用户沿用“三方会谈deepseek”）
-        except Exception:
-            s["project_name"] = self.PROJECT_NAME
         return s
 
     def session_key(self, model):
@@ -2754,10 +2820,15 @@ class DeepSeekAgent(Agent):
     def session_name(self, model):
         return super().session_name((self.normalize(model) or "").split("@")[0])
 
-    def projects(self):
-        d = self.project_dir(ROOT)
-        return DshProjects(d, self.project_name(),
-                           home=self.cfg.get("dsh_home"), pending_file=self.cfg.get("projects_pending_file"))
+    def sync_project_title(self, folder):
+        pr = self.projects(folder)
+        if "(title)" in pr.missing() and not pr.flush(title_only=True):
+            pr.start_waiter()
+
+    def projects(self, folder=None):
+        return DshProjects(folder or self.project_dir(ROOT), self.project_name(),
+                           home=self.cfg.get("dsh_home"), pending_file=self.cfg.get("projects_pending_file"),
+                           default_titles=self.default_project_names())
 
     def _register_project(self, sid):
         """新会话挂进桌面版的“圆桌deepseek”项目（cfg["register_project"] 为 false 时不挂）。失败不影响回答。"""
@@ -3804,4 +3875,7 @@ def build_agents(cfg: dict) -> dict[str, Agent]:
         load_plugins()           # 第一次建时顺便加载 plugins 文件夹里的插件
     a = cfg.setdefault("agents", {})
     skip = "antigravity" if gemini_backend(cfg) == "cli" else "gemini"
-    return {cls.key: cls(a.setdefault(cls.key, {})) for cls in ADAPTERS if cls.key != skip}
+    members = {cls.key: cls(a.setdefault(cls.key, {})) for cls in ADAPTERS if cls.key != skip}
+    for member in members.values():
+        member.app_config = cfg
+    return members

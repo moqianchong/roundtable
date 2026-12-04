@@ -129,6 +129,8 @@
     "作者先完成": "The author goes first",
     "其他人挑错提问": "the others point out problems",
     "作者逐条回应修改，重复若干轮。": "the author revises point by point, for several rounds.",
+    "各自回答": "Independent answers",
+    "🔒 辩论只读": "🔒 Read-only debate",
     "第 1 轮各自回答": "Round 1: everyone answers",
     "看到别人的答案后反驳、修正（可设轮数）": "then rebut and revise after seeing the others (rounds configurable)",
     "看到别人的答案后反驳、修正": "rebut and revise after seeing the others",

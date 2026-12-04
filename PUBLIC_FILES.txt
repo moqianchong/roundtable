@@ -6,6 +6,7 @@ INSTALL_FOR_AI.md
 LICENSE
 PUBLIC_FILES.txt
 README.md
+README.zh-CN.md
 SECURITY.md
 VERSION.json
 agents.py
@@ -13,6 +14,7 @@ config.example.json
 debate_tie_flow.py
 debate_ties.py
 desktop.py
+docs/images/roundtable-debate.png
 docs/plugin-examples/echo-test.json
 docs/plugin-examples/example_agent.py
 docs/plugin-examples/my-cli.json

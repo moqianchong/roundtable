@@ -117,7 +117,11 @@ class SelectedFileScope(unittest.TestCase):
         tree.mkdir()
         self.job.mode = "collab"
         self.job.opts["isolate"] = True
+        self.job.turn_prompt = "Describe your change in German."
         def member(prompt, workspace, write, timeout, handle, **kwargs):
+            self.assertNotIn("请用中文回答", kwargs["preamble"])
+            self.assertIn(orchestrator.REPLY_LANGUAGE, prompt)
+            self.assertIn(self.job.turn_prompt, prompt)
             self.assertEqual(kwargs["extra_dirs"], [str(tree)])
             copy = Path(kwargs["read_paths"][0])
             self.assertNotEqual(copy, self.selected)
@@ -260,6 +264,49 @@ class TestDebateCatchUp(unittest.TestCase):
         job._thread.join(5)
         self.assertFalse(job._thread.is_alive())
         return job
+
+    def test_language_follows_current_user_across_sessions_and_interface_languages(self):
+        seat = self.seats["codex"]
+        with patch.object(seat, "ask", wraps=seat.ask) as asked:
+            self.engine.cfg["language"] = "zh"
+            english = "Why did the build fail?"
+            job = self.turn("direct", english, ["codex"])
+            self.engine.cfg["language"] = "en"
+            override = "用法语解释这个错误，只保留代码里的英文。"
+            self.turn("review", override, ["codex", "peer"], {"lead": "codex", "rounds": 1}, job)
+        self.assertGreater(len(asked.call_args_list), 1)
+        for i, call in enumerate(asked.call_args_list):
+            for body in (call.args[0], call.kwargs["fresh_prompt"]):
+                self.assertIn(orchestrator.REPLY_LANGUAGE, body)
+                self.assertIn(override if i else english, body)
+            self.assertNotIn("请用中文回答", call.kwargs["preamble"])
+        review = self.seats["peer"].prompts[0]
+        self.assertIn("结论：通过", review)
+        self.assertIn(orchestrator.REPLY_LANGUAGE, review)
+
+    def test_reopened_incremental_summary_includes_original_language_request(self):
+        seat = self.seats["codex"]
+        request = "Summarize the risks in Japanese."
+        job = self.turn("direct", request, ["codex"])
+        with patch.object(seat, "ask", wraps=seat.ask) as asked:
+            self.engine.ask(job, "codex", "既有汇总和新增材料", "补充汇总", card_summary=True)
+        resumed, fresh = asked.call_args.args[0], asked.call_args.kwargs["fresh_prompt"]
+        self.assertNotIn(request, resumed)
+        self.assertIn(orchestrator.REPLY_LANGUAGE, resumed)
+        self.assertIn(request, fresh)
+        self.assertIn(orchestrator.REPLY_LANGUAGE, fresh)
+
+    def test_tie_revision_uses_new_user_constraints_for_language(self):
+        seat = self.seats["codex"]
+        job = self.turn("direct", "请汇总风险", ["codex"])
+        request = "Please revise the response in Spanish."
+        job.emit("user", "user", request, "本次平票修订要求")
+        with patch.object(seat, "ask", wraps=seat.ask) as asked:
+            stage = orchestrator.debate_tie_flow.VerificationPrompt("请核对原稿，按协议提交 JSON。")
+            self.engine.ask(job, "codex", stage, "平票 · 原文核实")
+        for body in (asked.call_args.args[0], asked.call_args.kwargs["fresh_prompt"]):
+            self.assertIn(request, body)
+            self.assertIn(orchestrator.REPLY_LANGUAGE, body)
 
     def test_debate_rebuttals_and_chair_only_receive_unseen_speeches(self):
         job = self.turn("debate", "谁能接受这个方案", list(self.seats), {"lead": "codex", "rounds": 2})

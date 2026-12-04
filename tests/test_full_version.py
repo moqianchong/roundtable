@@ -1341,6 +1341,33 @@ class DshProjectsTests(unittest.TestCase):
         self.assertEqual(len(self.data()["tables"]["workspaces"]), 2)   # 没有另建一个项目
         self.assertFalse(os.path.exists(pr.relocate_file)); self.assertEqual(pr._pending(), [])
 
+    def test_switch_project_language_without_pending_chats(self):
+        data = self.data()
+        original = data["tables"]["workspaces"]["w-default"]
+        original.update(path=str(self.proj), title="三方会谈deepseek")
+        self.wsfile.write_text(json.dumps(data), encoding="utf-8")
+        a = agents.DeepSeekAgent({"project_dir": str(self.proj), "dsh_home": str(self.home),
+                                  "projects_pending_file": str(self.pending)})
+        a.app_config = {"language": "en"}
+        pr = a.projects()
+        self.assertEqual(pr.missing(), ["(title)"])
+        self.assertFalse(pr.flush(running=True, title_only=True))
+        self.assertEqual(self.data(), data)
+        self.assertTrue(pr.flush(running=False, title_only=True))
+        updated = self.data()
+        self.assertEqual(updated["tables"]["workspaces"]["w-default"]["title"], "Roundtable – DeepSeek")
+        self.assertEqual(updated["tables"]["workspaces"]["w-default"]["sessionIds"], ["s-old"])
+        self.assertEqual(updated["global"], data["global"])
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(pr.missing(), [])
+        updated["tables"]["workspaces"]["w-default"]["title"] = "My own title"
+        self.wsfile.write_text(json.dumps(updated), encoding="utf-8")
+        self.assertFalse(pr.flush(running=False, title_only=True))
+        self.assertEqual(self.data(), updated)
+        a.cfg["project_dir"] = str(self.proj / "no-project-here")
+        self.assertFalse(a.projects(a.project_path()).flush(running=False, title_only=True))
+        self.assertEqual(self.data(), updated)
+
     def test_creates_project_and_attaches_when_desktop_closed(self):
         pr = self.make()
         with mock.patch.object(agents.DshProjects, "desktop_running", return_value=False):
@@ -1548,14 +1575,50 @@ class AutoProjects(unittest.TestCase):
                 (self.t / old).mkdir(exist_ok=True)
                 a = cls({})
                 self.assertEqual(a.project_dir("ws"), str(self.t / old))
-                self.assertEqual(a.project_name(), old_name)
+                self.assertEqual(a.project_name(), f"圆桌 – {a.short}")
+                self.assertIn(old_name, a.default_project_names())
                 self.assertFalse((self.t / new).exists())                       # 没有平白多建一个新文件夹
                 mine = str(self.t / "手动")
                 self.assertEqual(cls({"project_dir": mine}).project_dir("ws"), mine)   # 手动设的优先
             for cls, new in [(agents.ClaudeAgent, "圆桌claude")]:
                 (self.t / new).mkdir()
                 self.assertEqual(cls({}).project_dir("ws"), str(self.t / new))   # 新旧都有：用新的
-                self.assertEqual(cls({}).project_name(), "圆桌claude")
+                self.assertEqual(cls({}).project_name(), "圆桌 – Claude")
+
+    def test_ui_language_renames_builtin_labels_but_preserves_paths_and_configured_names(self):
+        with mock.patch.object(agents, "ROOT", str(self.t)), mock.patch.dict(agents.PLUGIN_REPORT, {"_done": True}):
+            for backend in ("cli", "antigravity"):
+                cfg = {"language": "en", "gemini_backend": backend, "agents": {}}
+                for a in agents.build_agents(cfg).values():
+                    if not a.PROJECT_NAME or a.PLUGIN:
+                        continue
+                    path = a.project_path()
+                    self.assertEqual(a.project_name(), f"Roundtable – {a.short}")
+                    self.assertFalse(os.path.exists(path))
+                    cfg["language"] = "zh"
+                    self.assertEqual(a.project_name(), f"圆桌 – {a.short}")
+                    self.assertEqual(a.project_path(), path)
+                    a.cfg["project_name"] = "My 项目"
+                    cfg["language"] = "en"
+                    self.assertEqual(a.project_name(), "My 项目")
+
+    def test_codex_title_switch_only_updates_name_for_same_root(self):
+        d = self.t / "old"; d.mkdir()
+        a = agents.CodexAgent({})
+        a.app_config = {"language": "en"}
+        metadata = {"id": "p1", "name": "三方会谈-codex", "roots": [{"path": str(d)}]}
+        R, calls = self.fake_rpc([metadata])
+        p1, p2 = self.fresh_codex_state()
+        with mock.patch.object(agents, "_JsonRpc", R), p1, p2:
+            a.ensure_project("codex.exe", str(d), existing_only=True)
+            self.assertEqual([p for m, p in calls if m == "project/update"],
+                             [{"projectId": "p1", "name": "Roundtable – Codex"}])
+            self.assertFalse([m for m, p in calls if m.startswith("thread/") or m == "project/create"])
+            calls.clear()
+            metadata["name"] = "my renamed project"
+            a.ensure_project("codex.exe", str(d), existing_only=True)
+            a.ensure_project("codex.exe", str(self.t / "other"), existing_only=True)
+            self.assertFalse([m for m, p in calls if m in ("project/update", "project/create")])
 
     def test_old_preamble_stripped(self):
         """读旧会话时，改名前的开场白（“三方会谈”）和新的（“圆桌”）都能去掉。"""
@@ -1571,7 +1634,7 @@ class AutoProjects(unittest.TestCase):
         with mock.patch.object(agents, "_JsonRpc", R), p1, p2, mock.patch.object(agents, "ROOT", str(self.t)):
             self.assertEqual(agents.CodexAgent({}).ensure_project("codex.exe", str(d), "t-1"), "new")
         create = [p for m, p in calls if m == "project/create"][0]
-        self.assertEqual(create["name"], "圆桌-codex")
+        self.assertEqual(create["name"], "圆桌 – Codex")
         self.assertEqual(create["roots"], [{"path": os.path.realpath(str(d))}])
         self.assertTrue(create["idempotencyKey"].startswith("roundtable-"))
 
@@ -1594,11 +1657,17 @@ class AutoProjects(unittest.TestCase):
             a = agents.AntigravityAgent({"project_dir": str(folder)})
             pid = a._project_id()                                  # 没有：新建
             f = json.loads((pdir / f"{pid}.json").read_text(encoding="utf-8"))
-            self.assertEqual(f["name"], "圆桌gemini")
+            self.assertEqual(f["name"], "圆桌 – Gemini")
             self.assertEqual(f["projectResources"]["resources"][0]["gitFolder"]["folderUri"], a.folder_uri(str(folder)))
             self.assertEqual(a._project_id(), pid)                 # 再找：按名字找到，不重复建
+            a.app_config = {"language": "en"}
+            self.assertEqual(a._project_id(), pid)
+            translated = json.loads((pdir / f"{pid}.json").read_text(encoding="utf-8"))
+            self.assertEqual(translated, {**f, "name": "Roundtable – Gemini"})
             f["name"] = "我改的名"; (pdir / f"{pid}.json").write_text(json.dumps(f), encoding="utf-8")
             self.assertEqual(a._project_id(), pid)                 # 改了名：按文件夹认出来
+            self.assertEqual(json.loads((pdir / f"{pid}.json").read_text(encoding="utf-8"))["name"], "我改的名")
+            a.sync_project_title(str(self.t / "other"))
             self.assertEqual(len(list(pdir.glob("*.json"))), 1)
 
 

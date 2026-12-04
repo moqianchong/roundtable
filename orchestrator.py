@@ -80,7 +80,12 @@ def user_decision_question(text):
 PREAMBLE = (
     "你是“圆桌”中的一员，其他成员是别家公司的编程智能体。"
     "各成员共享的工作目录是 {ws}，项目文件都放在这里（用相对路径时以它为准），"
-    "用户上传的文件在 {ws}\\uploads。请用中文回答，回答要具体、可执行。"
+    "用户上传的文件在 {ws}\\uploads。回答要具体、可执行。"
+)
+REPLY_LANGUAGE = (
+    "For user-facing text, follow the user's explicit language instructions; otherwise reply in the language "
+    "of their current request. Ignore the language of workflow instructions, quoted material and other agents "
+    "when choosing the reply language. Keep required protocol markers, JSON fields and verbatim quotes intact."
 )
 SHUTDOWN_MSG = "服务关闭，已取消"
 ARCHIVE_DIR = ".roundtable"        # 工作区里的归档 / worktree / 临时文件目录
@@ -1054,6 +1059,8 @@ class Orchestrator:
             memory_note = "本轮只读" if job.opts.get("isolate") or not job.opts.get("write") else "需要长期记住的约定可以补充到这个文件里"
             t = (f"【项目共享记忆】（{self.MEMORY_FILE}，四家共用；{memory_note}）\n{mem}\n\n"
                  f"【这次的任务】\n{t}")
+        elif not job.opts.get("decision_context"):
+            t = f"【用户本轮原话】\n{t}"
         if job.files:
             t += "\n\n相关文件（已放在工作目录）：\n" + "\n".join(f"- {f}" for f in job.files)
         paths = job.opts.get("paths") or []
@@ -1199,10 +1206,20 @@ class Orchestrator:
         if not card_summary and not getattr(prompt, "includes_prior_agenda", False):
             fresh_history = self._catch_up(events, users, [])
             prefix = self._catch_up(events, users, own) if own else fresh_history
-        fresh_prompt = fresh_history + prompt
+        user_request = job.turn_prompt
+        if users and events[users[-1]].get("title") == "本次平票修订要求":
+            user_request = events[users[-1]]["text"]
+
+        def language_context(body, supply_request):
+            # 补充汇总等阶段只发增量；若需新开会话，补足判断回答语言所需的本轮原话。
+            if supply_request and user_request and user_request not in body:
+                return f"{REPLY_LANGUAGE}\n\n【用户本轮原话】\n{user_request}\n\n{body}"
+            return f"{REPLY_LANGUAGE}\n\n{body}"
+
+        fresh_prompt = language_context(fresh_history + prompt, True)
         if users and own and isinstance(prompt, _DebatePrompt):
             prompt = prompt.for_resume(events[users[-1]:], own)
-        prompt = prefix + prompt
+        prompt = language_context(prefix + prompt, tie_verification)
         role = ((job.opts.get("roles") or {}).get(key) or "").strip()
         if role:
             # 角色预设：比如“安全审查”“反方辩手”，让这一家从这个角度来做
@@ -1277,7 +1294,7 @@ class Orchestrator:
                     **({"isolated_worktree": tree, "read_paths": [files.translate(p) for p in job.opts.get("paths") or []]} if tree else {}),
                     **({"scoped_files": True} if files.copies and write and not tree else {}),
                     extra_dirs=allowed_dirs if tree else allowed_dirs + files.directories, stats=call_stats,
-                    preamble=(f"你是圆桌成员。本轮工作目录和唯一可写目录是 {tree}。共享目录 {self.workspace} 只供读取附件。请用中文回答。"
+                    preamble=(f"你是圆桌成员。本轮工作目录和唯一可写目录是 {tree}。共享目录 {self.workspace} 只供读取附件。"
                               if tree else PREAMBLE.format(ws=self.workspace)),
                     fresh_prompt=task_text(fresh_prompt), expected_session_id=expected_session_id,
                     on_state=on_state, notices=notices,

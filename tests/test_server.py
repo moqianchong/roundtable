@@ -79,6 +79,24 @@ class ServerTests(unittest.TestCase):
         self.assertIn(self.app.TOKEN.encode(), page)
         self.assertNotIn(b"__ROUNDTABLE_TOKEN__", page)
 
+    def test_switch_ui_language_updates_project_title_without_renaming_directories(self):
+        app = self.app
+        agent = app.AGENTS["codex"]
+        previous = app.ui_language()
+        fired = threading.Event()
+        with tempfile.TemporaryDirectory() as d, patch.dict(agent.cfg, {"project_dir": d}), \
+                patch.object(app, "sync_project_titles", fired.set):
+            try:
+                for lang, name in (("en", "Roundtable – Codex"), ("zh", "圆桌 – Codex")):
+                    code, _ = self.request("/api/settings", {"language": lang})
+                    self.assertEqual(code, 200)
+                    self.assertTrue(fired.wait(2))
+                    fired.clear()
+                    self.assertEqual((agent.project_name(), agent.project_path()), (name, d))
+                    self.assertEqual(list(Path(d).iterdir()), [])
+            finally:
+                app.apply_settings({"language": previous})
+
     def test_plugins_and_add_ai_guide(self):
         self.assertEqual(self.request("/api/plugins", token=False)[0], 403)
         code, r = self.request("/api/plugins")

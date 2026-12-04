@@ -60,12 +60,34 @@ def mtime(path):
         return None
 
 
-def run(pr, clock=time.time, sleep=time.sleep, started_at=desktop_started_at):
+def configured_projects(config_file):
+    try:
+        with open(config_file, encoding="utf-8-sig") as f:
+            cfg = agents.json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    agent = agents.DeepSeekAgent(cfg.get("agents", {}).get("deepseek", {}))
+    agent.app_config = cfg
+    return agent.projects(agent.project_path())
+
+
+def run(pr, clock=time.time, sleep=time.sleep, started_at=desktop_started_at, config_file=None):
     deadline = clock() + MAX_HOURS * 3600
     last_m, written_at, next_check = object(), None, 0
+    last_config = mtime(config_file) if config_file else None
     while clock() < deadline:
+        if config_file and mtime(config_file) != last_config:
+            last_config = mtime(config_file)
+            pr = configured_projects(config_file)
+            last_m, written_at = object(), None
         if not pr._pending():
-            return 0
+            if "(title)" not in pr.missing():
+                return 0
+            # 只有标题待更新时，等客户端退出再写，不改会话列表。
+            if pr.flush():
+                return 0
+            sleep(START_CHECK)
+            continue
         # 项目列表文件变了（可能被桌面版覆盖）或者待登记清单变了（圆桌又开了新对话），都要再看一次
         m = (mtime(pr.file), mtime(pr.pending_file))
         if m != last_m:
@@ -100,11 +122,8 @@ def main():
     with open(PID_FILE, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
     try:
-        cfg = agents.json.load(open(os.path.join(ROOT, "config.json"), encoding="utf-8")).get("agents", {}).get("deepseek", {})
-    except (OSError, ValueError):
-        cfg = {}
-    try:
-        return run(agents.DeepSeekAgent(cfg).projects())
+        config_file = os.path.join(ROOT, "config.json")
+        return run(configured_projects(config_file), config_file=config_file)
     finally:
         try:
             os.remove(PID_FILE)

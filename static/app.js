@@ -368,6 +368,7 @@ async function loadAgents(data){
       <span class="alert-dot" data-k="${a.key}"></span>
       <div class="popover" data-k="${a.key}" hidden>
         <h4>${esc(a.label)}</h4>
+        ${a.project_name ? `<div class="pop-row"><span>项目 / Project</span> <span data-no-i18n>${esc(a.project_name)}</span></div>` : ""}
         <div class="pop-row">${pick}</div>
         <div class="pop-row"><label class="mini">角色<select class="role" data-k="${esc(a.key)}" ${dis}>${roleOptions(roles[a.key])}</select></label></div>
         <span class="hint sess" data-k="${a.key}">${a.ok ? "" : esc(a.why)}</span>
@@ -583,7 +584,13 @@ function loadSessions(){
     // Claude/Codex 的会话只按模型区分（“模型@强度”里 @ 后面不算）
     const name = sess[`${el.dataset.k}|${(m[el.dataset.k] || "").split("@")[0]}`];
     el.textContent = name ? `会话：${name}` : (cur ? "这个对话里还没用过这个模型，发送时新建会话" : "新对话，发送时新建会话");
-    if (ag && ag.pending_projects) el.textContent += `。有 ${ag.pending_projects} 个新对话已登记，DeepSeek Harness 下次重启后会出现在它的“${ag.project_name || "圆桌deepseek"}”项目里`;
+    if (ag && ag.pending_projects) {
+      el.append(`。有 ${ag.pending_projects} 个新对话已登记，DeepSeek Harness 下次重启后会出现在它的“`);
+      const project = document.createElement("span");
+      project.dataset.noI18n = "";
+      project.textContent = ag.project_name;
+      el.append(project, "”项目里");
+    }
   });
   $("#prompt").placeholder = window._jobs?.[cur]?.state === "needs_input" ? "在这里回复你的决定，继续这场对话…" :
     cur ? "在这个对话里接着问…（Enter 发送，Shift+Enter 换行）" : "新对话：输入指令…（Enter 发送，Shift+Enter 换行）";

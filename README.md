@@ -1,280 +1,69 @@
-# 圆桌
+# Roundtable (圆桌)
 
-圆桌是 Windows 上的本地桌面应用，把已安装的 **Claude Code**、**ChatGPT Codex**、**Gemini** 和 **DeepSeek Harness** 放进同一场对话。可以向一个成员提问，让多位成员分工，或安排一位起草、其他成员互审。辩论模式会保留各轮发言和表决结果。各成员使用你自己的服务商账号。
+**English** · [简体中文](README.zh-CN.md)
 
-**Windows 10 / 11（64 位）** 可从 [GitHub Releases](https://github.com/moqianchong/roundtable/releases) 下载 2.1.1 的 EXE 安装程序或离线更新 ZIP。
+Roundtable is a Windows desktop app that brings **Claude Code, ChatGPT Codex, Gemini, and DeepSeek Harness** into one conversation. Give them the same question and compare their answers side by side, ask one to review another’s work, or run a debate that records what they agreed on and what still needs your decision. You choose which agents take part and use your own provider accounts.
 
-圆桌自身的代码采用 GNU 通用公共许可证第 3 版，仅限第 3 版（SPDX 标识 `GPL-3.0-only`）。随源码分发的第三方库和字体沿用各自的许可。[项目许可证全文](LICENSE) · [第三方许可清单](static/vendor/THIRD_PARTY.md)
+**[Download for Windows / 下载 Windows 版](https://github.com/moqianchong/roundtable/releases/latest)** · Windows 10 or 11, 64-bit
 
-- 想了解圆桌怎样开会，可看[四种模式](#四种模式)。实际会议会联系选中的服务商，处理私人材料前可先看[隐私说明](#隐私)。
-- 想从源码开始，可按[贡献与测试指南](CONTRIBUTING.md)准备环境。测试使用模拟成员和临时数据。
-- 安全问题请按[报告说明](SECURITY.md)联系维护者。
+![Roundtable showing a sample debate in its English interface](docs/images/roundtable-debate.png)
 
-## 安装
+## Install or update / 安装或更新
 
-全新安装请选择专用空目录。旧版名称为“三方会谈”（Sanfang），升级会沿用原有对话、设置和成员项目目录。
+Open **Assets** on the release page. 打开发布页，展开 **Assets**。
 
-**用编程助手安装。** 把发布页的 ZIP 解压到专用目录（路径有中文、空格都行），在这个文件夹里打开 Claude Code、Codex 之类的编程助手，
-对它说“**按 INSTALL_FOR_AI.md 帮我安装圆桌**”。它会检查缺什么、装好运行环境，最后告诉你需要自己登录哪几家。
-
-**单文件安装程序**：双击 `Roundtable-2.1.1-setup.exe`，选好位置后点【安装】。安装程序会解压程序、装运行环境、放桌面图标，最后告诉你要登录哪几家。不需要管理员权限。选中已有安装目录时，按钮变为【更新】。普通双击后可以直接关窗，此时目标目录和正在运行的圆桌都保持原状。明确传入 `--auto` 才会自动开始；同版本或较旧包仍会询问是否覆盖。
-装好后可在 Windows“设置 → 应用 → 已安装的应用”中卸载圆桌。默认保留数据；额外勾选删除时仅处理本安装的设置、会话索引、聊天记录和日志。工作区、用户项目、上传文件、备份和本机插件保留。
-
-**用压缩包装：** 解压后双击 `安装.bat`，会打开一个图形安装窗口（中文 / English，右上角切换），点【开始安装】就行，不用看命令行。它会：
-
-1. 检查并自动安装运行环境：Python 3.10 以上（没有就装 3.14）、Python 依赖（`requirements.txt`）、WebView2 运行库、Poppler（读 PDF，可选）
-2. 编译桌面窗口程序 `app\圆桌.exe`，在桌面和开始菜单放“圆桌”图标
-3. 检查这台电脑上已经装了哪些编程智能体：**没装的直接跳过，不提示、不下载**；只有一两家也能用，以后装好了会自动出现
-4. 最后在窗口里列出需要你自己做的事——主要是**登录你自己的账号**（安装程序不会碰任何账号和密码）
-
-命令行（给 AI 代装，或没有图形界面时）：`powershell -ExecutionPolicy Bypass -File install.ps1 -Yes`；`-CheckOnly` 只检查不安装；想顺便用 winget / npm 装上缺的智能体时加 `-Agents all|claude,codex,gemini,deepseek`（`-Agents ask` 逐个问）。`安装.bat /console` 也是在命令行里装。
-
-| 需要 | 说明 |
+| File / 文件 | When to use it / 用途 |
 |---|---|
-| Windows 10 / 11（64 位） | 桌面窗口用系统自带的 .NET Framework 编译、WebView2 显示 |
-| Python 3.10 以上 | 推荐 3.14（DeepSeek 对话被桌面版占用时能完整复制接续）；依赖见 `requirements.txt` |
-| Claude Code | 命令行 `claude` 已登录；Claude 桌面版开着时 Claude 才显示为在线 |
-| ChatGPT / Codex 桌面版 | 已登录；圆桌自动找到它自带的 `codex.exe` |
-| Gemini CLI | 官方命令行（`npm install -g @google/gemini-cli`，在设置中点【安装】或用 `install.ps1 -Agents gemini` 安装，缺少 Node.js 时会先安装它）；在圆桌右上角 Gemini 旁点【登录】，在浏览器里用 Google 账号登录一次。新装默认走它 |
-| Antigravity（可选） | 想让 Gemini 走 Antigravity 本地进程时用：⚙ 设置 →“Gemini 走哪条路”选 Antigravity，用的时候要开着它 |
-| DeepSeek Harness 桌面版 | 已登录，开着时 DeepSeek 显示为在线；在 ⚙ 设置里勾“沿用桌面版登录”，或者设环境变量 `DEEPSEEK_API_KEY` |
-| 或：社区版 DSH NEXT | 和官方版合在 DeepSeek 一栏，装哪个用哪个（同一套 dsh 命令行、同一个 `~/.dsh`，会话互通）。两个都装了时用开着的那个；都开着或都没开时默认官方版，⚙ 设置里可以勾“优先用 DSH NEXT” |
+| `Roundtable-<version>-setup.exe` | **New install or upgrade.** The EXE contains the ZIP. Download just the EXE and double-click it. 初次安装或升级，只需下载并双击 EXE。 |
+| `Roundtable-<version>-windows.zip` | **Manual ZIP update.** Choose this file in the app’s updater. 使用圆桌的手动更新器时，选择这个 ZIP。 |
 
-四家不必都装。Claude、Codex、DeepSeek 以及选用 Antigravity 的 Gemini 需要对应桌面应用开着。官方 Gemini CLI 只需命令行可用并已登录。
+For a new installation, choose a dedicated empty folder. To upgrade, select the existing Roundtable installation folder. The installer can download missing runtime dependencies, so the first installation may need an internet connection. Each release lists SHA-256 checksums for both files.
 
-### 界面语言（中文 / English）
+全新安装请选择专用空文件夹。升级请选择原安装目录。首次安装缺少依赖时需要联网。发布页列有两个文件的 SHA-256 校验值。[中文安装指南](README.zh-CN.md#安装)
 
-安装程序里可以选界面语言；装好后在 ⚙ 设置 →“外观与排版”→“界面语言 / Language”随时切换（页面会刷新一下）。
-按钮、菜单、提示、设置、弹窗、托盘菜单、安装和更新窗口都会跟着变；你发的内容和 AI 的回答原样显示，不翻译。
+### Start your first conversation
 
-### 账号与安装（设置里的第一页）
+1. Open Roundtable from the desktop shortcut or run `start.bat` in the installation folder.
+2. Open **Settings → Accounts & install** to see which agents are available. Sign in to the provider you want to use. You can start with a single agent.
+3. Select the agent, choose **Direct**, and send a question. To compare two answers, select a second agent before you send. To try **Debate**, ask a question with a real trade-off, such as “For a small Windows app, should the first release use a portable ZIP or an installer? Consider ease of use and upgrades.”
 
-⚙ 设置 →“账号与安装”：每家编程智能体一行，显示 **● 已登录 / ● 未登录 / ● 未安装**，旁边就是对应的按钮：
+Starting in 2.2.0, agents are asked to reply in the language of your question. An explicit request takes priority. For example, “请用英语总结这次讨论” asks for an English summary even when the interface is set to Chinese. Choose **Settings → Appearance** to change the interface language. In Roundtable, a built-in project appears as “Roundtable – Codex” in English or “圆桌 – Codex” in Chinese. Switching languages keeps custom project names, folder paths, and chat history intact. External clients may show the folder name or refresh their project list the next time they register a project or restart.
 
-- 没装：【安装】——打开安装窗口，用官方渠道（winget / npm）只装这一家，装好后这一行自动变成“已安装”。
-- 装了没登录：【登录】——在浏览器里打开登录页，登录好后自动变成“已登录”；没登成功会提示，再点一次就行。
-- 已登录：【退出登录】——Claude Code、Codex 在后台直接退出；DeepSeek、Antigravity 会打开它们的应用，在里面退出账号；
-  Gemini CLI 没有退出登录的命令，点【退出登录】会删掉它的 Google 登录文件 `~/.gemini/oauth_creds.json`（只删这一个文件、不读内容）。
+## Choose a mode
 
-## 启动和退出
-
-1. 双击桌面“圆桌”图标（或本文件夹的 `start.bat`）：圆桌以独立的桌面窗口打开（程序是 `app\圆桌.exe`，任务栏和托盘里有它自己的图标），不需要浏览器。
-2. 点窗口的 × 只是把它收到右下角托盘里，服务和正在跑的任务都继续（和其他 Code 应用一样）。双击托盘图标，或者再双击桌面图标，就能调出来。
-3. 真正退出：右键托盘图标 →“退出圆桌”。有会议在跑时会先列出运行中的会议数。四席参加的一场会议计一场。选“是”取消并退出，选“否”可继续等待。
-
-同一台电脑上只能开一个圆桌（窗口程序、端口、数据目录三道锁）：已经开着时再双击图标，不会启动第二份，而是把已有的窗口调出来（包括收在托盘里的）。`app\圆桌.exe --exit` 可以从命令行让它退出。
-`app\圆桌.exe` 由 `host\build.ps1` 编译（安装脚本和 `install_shortcut.ps1` 会在需要时自动编译）。想看运行日志可以用 `start_console.bat`。
-
-## 更新
-
-**当前只支持手动选择可信的本地包。** 在兼作开发目录的安装上更新前，先单独保存未提交的源码。从旧版升级可打开新版安装程序，选原安装目录，点【更新】。版本号相同时再选【覆盖安装】。这个入口使用随包提供的更新脚本。
-
-已经使用新版更新脚本时，还可以通过以下入口更新：
-
-- 在 ⚙ 设置 →“启动与服务”中点【用安装包更新…】选择 ZIP。有会议运行时，此入口会请你等会议结束。
-- 双击 `更新.bat` 并选择本地安装包，或将 ZIP 拖到它上面。
-- 在安装目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\update.ps1 -Zip "D:\下载\圆桌-安装包.zip"`。`-Yes` 跳过脚本的版本确认，`-NoRestart` 让圆桌在成功更新后保持关闭。
-
-更新器先核验包内程序文件、新旧清单和安装路径，再请求退出目标圆桌。旧包缺少清单时，会从包内的程序文件生成清单。如果新增的程序文件与用户已有文件同名，更新会在替换前停止并指出路径。请先将自己的文件改名或移到其他位置，再重试。若另一份更新正在进行，或无法确认目标服务已退出，按窗口中的提示处理后重试。安装目录的 `backups\` 会留下设置、会话索引和对话记录的备份。源码安装中本次要被替换的程序文件也会备份到 ZIP 的 `program-before/`。工作区、隔离工作树和各家项目文件保留在原位置。
-
-程序替换失败或安装脚本返回失败时，更新器会尝试还原本次改动的程序文件和宿主构建产物。保持进度窗口打开，可查看恢复结果和需要手工恢复时的目录。更新中点 × 并确认关闭，更新会在后台继续；通常成功后会重新打开圆桌。
-
-此版本关闭在线更新，填写仓库名也不会启用下载执行。源码清单、从指定提交构建安装包的方法和启用在线更新的条件见 [发布验收](docs/发布验收.md)。
-
-## 使用
-
-### 界面
-
-- **左侧栏**：＋ 新对话、搜索对话、“项目（★ 置顶）”和“最近对话”两组（点组名可折叠）。每条对话前的小点表示状态：
-  绿色闪动 = 进行中，红 = 出错，黄 = 部分失败 / 中断。右边缘可以拖动调宽，⟨ 收起；窄窗口下变成从左边滑出的抽屉（☰ 打开）。
-  底部是工作区（点击在右侧打开文件列表）、⚙ 设置、🌗 主题（跟随系统 / 浅色 / 深色）。
-- **顶栏**：当前对话标题（**点击直接改名**，Enter 保存、Esc 取消）、模式和轮次；右边是各家在线状态、
-  并行回答的排法（纵向 / 标签 / 并排）、字号 A− / A+、阅读宽度（标准 / 宽屏）、☷ 右侧抽屉。
-- **对话**：你的消息在右边灰底卡片里；智能体的回答直接排在正文里，头部有阶段、模型和用时，互审回答自动带
-  **结论徽章**（✓ 通过 / ⚠ 需要修改 / ? 待确认）。分工的“拆分任务”和长的派发清单默认折叠成一行，点开看原文。
-  运行中会显示实时计时。同一阶段几家并行的回答会归成一组，可以切换纵向、标签或并排对比。
-- **对话里的文件**：回复里提到的本机文件显示成 📄 芯片。左键用系统默认程序打开 `.txt`、`.log` 和常见位图（PNG、JPEG、GIF、BMP、WebP），其他格式在文件管理器中定位。右键可以选“打开 / 打开文件所在位置 / 另存为 / 复制路径”。
-  工作区和各家项目文件夹是公共来源。外部文件只对明确附加它的对话开放；选择目录会同时授权其内容。打开、定位、另存和图片预览都按这个范围检查。工作树里的产物归登记它的对话，保留现场后重启仍能打开。旧记录缺少来源时，请重新附加相应文件或目录。脚本和程序会定位到所在文件夹。
-- **Markdown**：正文支持 `$...$` 行内公式和 `$$...$$` 独立公式。代码块和链接属性保留原文。代码块有语法高亮、复制和换行按钮，宽表格可以单独横向滚动。
-- **右侧抽屉**：“回合目录”列出每一轮提问和各阶段回答（带结论），点击跳过去；“工作区文件”按目录显示，可以过滤，
-  悬停时可以“加入”本轮路径或复制路径。
-- **输入坞**：上面一行是各家的参会条（勾选是否参加；点模型名弹出模型 / 强度选择、会话名、额度和上下文，额度 ≤30% 时亮黄点、≤10% 亮红点）；
-  下面是输入框（随内容自动增高）和工具条：＋（选文件、选文件夹、上传、粘贴路径，**Ctrl+L** 直接粘贴路径）、
-  模式（直接 / 分工 / 互审 / 辩论）、主持 / 作者 / 主席与轮数、🔒 只读 ↔ ✏️ 允许改文件、◔ 用量总览、发送（任务运行时旁边出现 ■ 停止）。
-- **在线和登录状态**：需要桌面应用的席位会在应用启动后变亮。官方 Gemini CLI 不需要打开桌面应用，未登录时点【登录】即可在浏览器里完成 Google 登录。Claude 和 Codex 也可从这里登录；选择 Antigravity 或 DeepSeek 桌面登录时，按提示到对应应用里完成。
-- 外观（主题、字号、阅读宽度、并行回答排法）在 ⚙ 设置 →“外观与排版”里也能改，只保存在本机。
-- 所有依赖（Markdown、公式、代码高亮）都内置在 `static/vendor/`，断网也能正常显示。
-
-### 协作工具
-
-- **角色**：点参会条上某一家的模型名，在弹出框里选角色（安全审查、性能、可维护性、反方辩手、产品 / 用户视角、测试，或自定义）。这一家会从这个角度回答，回答标题上也会标出来。任何模式都能用。
-- **工作流模板**：输入坞的【▤ 模板】可以把“哪几家、什么模式、主持 / 第一步、轮数、权限、角色、模型”存成模板，一键套用；也能导出成 JSON 文件发给别人，再导入。模板存在 `data\templates.json`。
-- **项目共享记忆**：左下角 🧠 编辑共享工作区里的 `共享记忆.md`，写四家都要长期记住的约定（代码规范、测试命令、注意事项……），以后每次发任务都会带上前 4000 字。
-- **分工任务看板**：分工模式会把每份分工显示成一张卡片（负责人、范围、状态）；普通分工里某张卡失败，可以改派给另一家。最后一张失败卡补齐后，原主持人自动做一次只读汇总。已有汇总时，主持人只需对照旧结论和后来补齐的成果；此前没有汇总时，就根据原任务和各卡最新成果给出完整结论。若汇总中断，卡片保留已完成状态，可以只重试汇总。隔离分工保留失败卡片的工作树，供检查或取回。
-- **独立 worktree（分工 + 允许改文件）**。先附加项目仓库的根目录。若还有未提交的改动，发送时可核对提交号，选择从该提交开始。新工作树位于安装目录的 `worktrees/`，附加文件和原仓库供成员读取。Claude 命令及外部工具、Antigravity 和没有系统沙箱的 Gemini CLI 依靠成员遵守写入范围。每家在指定仓库的独立工作树里写文件。圆桌核实每次合并后，把提交记在 `refs/roundtable/<完整对话 ID>/t<轮>/verified`。主持人正常交付后，`delivered` 指向最终提交。可以用末条消息给出的完整提交号合入自己的分支。删除圆桌对话会保留这些 Git 引用。
-- 成员失败或超时时，圆桌保留该成员的目录和原暂存区。主持人接手后中断时，整轮工作树都会保留，末条消息列出恢复位置。工作树与预期仓库不符、Git 操作尚未结束，或自动暂存会覆盖已有暂存选择时，圆桌也会保留现场，供手动检查。
-- 隔离分工中，提交成功后若核验失败，可在任务卡和末条消息查看失败步骤、已核实的提交号及取回位置。汇总中断时会逐人列出合并进度。圆桌只尝试非强制回收已核实可清理的工作树，Git 拒绝移除时会复查目录并显示原因和剩余内容。
-- **额度用完自动续跑**：某一家报“额度用完”而且知道什么时候恢复（报错里写了，或者用量面板查得到），它的状态条会显示“等额度恢复”，到点自动接着跑（最多等 6 小时、两次；按 ■ 停止可以不等；config.json 里 `auto_resume_quota: false` 可以关掉）。
-- **常驻 Codex 服务（实验性，默认关）**：⚙ 设置里打开后，Codex 复用同一个后台进程，省掉每次提问 1–3 秒的启动时间；它被别的任务占着时会临时另起一个，出错、取消时自动关掉重来。
-
-### 每家的状态条
-
-发送后输入坞上方每家有一格状态，显示排队、启动、运行、等额度恢复以及最后结果。服务意外中断后，重开圆桌会将仍在进行的成员标为“已中断”并停止计时，已完成、失败或取消的成员保留原状态。
-- 同一个会话上一条还没跑完时，后来的那条会排队，不会两个进程同时往一个会话里写；排队时按 ■ 停止也能取消。
-- 直接模式里某一家失败、超时或被放弃，其他家的结果照常保留；那一格有【重试】按钮，只让这一家把这一轮再答一次。
-- 使用 Antigravity 时会先看桌面应用开没开；官方 Gemini CLI 则先检查登录；某家程序第一次没启动起来会自动再试一次。
-- 对话在 Codex / DeepSeek 桌面版里开着被占用、改用分叉或复制时，回答前面会单独显示一条说明。
-
-### 四种模式
-
-| 模式 | 流程 |
+| Mode | What happens |
 |---|---|
-| 直接下达 | 同一条指令同时发给选中的智能体，各自回答 |
-| 分工合作 | 主持人拆分任务（每人负责哪些文件 / 目录）→ 各自并行做自己那份 → 主持人检查并汇总。分工里有没选的成员或空任务时直接报错停下；允许改文件时，两家负责的范围重叠或有人没写范围，会先黄色提醒，并告诉各家只改自己范围里的文件 |
-| 互相审查 | **挑错**时，作者先交初稿，审查者逐轮指出问题，作者据此修改。全体审查者对同一稿明确通过，即可提前结束。**接力**时，各成员依次检查、改进和补全上一步的成果。 |
-| 辩论 | 各成员先独立作答，再逐轮反驳、修正。每席上一轮提出的有效稿都可以进入本轮表决。每席可以原样接受多份稿件，并在自己接受的稿件中标一个首选。全体共同接受一份稿时选中该稿；共同接受多份时，只在这些稿中比较首选票。唯一领先的稿可以进入主席综合。有分歧就继续，到设定轮数时由主席交代共识和剩余分歧。全程只读，至少两家。 |
+| **Direct** | Each selected agent answers the same prompt independently. |
+| **Split** | A lead assigns tasks, agents work in parallel, and the lead checks and summarizes the results. Writing to a Git repository can use a separate worktree for each agent. |
+| **Review** | One agent drafts while the others review it. In relay mode, each agent improves the previous agent’s result in turn. |
+| **Debate** | Two or more agents answer independently, challenge each other’s reasoning, and vote on proposals. Each agent can approve multiple drafts and mark a first choice. |
 
-挑错的**审查轮数**和辩论的**反驳轮数**都可以填任意正整数。比如设为 12，挑错最多审 12 轮，辩论则在独立作答后最多反驳 12 轮。只有继续工作必须由你提供信息、作出取舍或授权时，圆桌才会显示**待你决定**并列出具体问题。在原对话回复即可带着此前的问题和你的决定继续。你也可以随时手动停止。
+Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation.
 
-表决稿可以跨行。成员在“表决稿：”后写完整原文，再单独写“表决稿结束”。候选稿、计票回执和最终选中稿使用同一份正文。
+## Connect agents
 
-四席全部投出有效票时，如果多份全票稿的最高首选票数相同，圆桌会冻结并列稿的全文、哈希和票数。成员按执行及验收、权限、一次性代价、长期维护、风险五方面核验。执行效果相同的稿按可复算的顺序选一份，其余同组稿留档。各组有实质差异时，如果四席确认你此前明示的准则唯一指向其中一组，直接采用该组代表稿。
-
-有待查事实时核实一次。成员查证后仍对关键事实持相反意见，可以自动退回相关作者澄清一次，修订稿须重新获得四席认可。仍有事实争议、缺少核验回执或确需你权衡代价时，平票面板会列出原稿、票数和依据，可选一份代表稿、暂缓执行，或填入澄清点或新约束后退回修订。选择默认仅对本任务有效。希望今后沿用时，可在选稿前写明适用条件和准则，选择“本对话后续平票”或“本工作区后续平票”。未来遇到平票时，四席仍须确认该准则适用且唯一指向一组。两三席参与或有席位缺席时，仍保留并列稿待决定。
-
-在原对话说“保留共识，继续讨论分歧”时，各席会从上场主席列出的未决问题开始。你可以在同一条消息里补充新证据或限制。若紧接着的一场同题续辩被手动停止，圆桌会一并带上该场已返回的最新进展。新加入的成员也会收到原议题和相关结论，必要时再查发言原文。换议题或没有可用记录时，照常独立作答。
-
-如果有成员超时或失败退出，而留下的成员已经选出一份共同接受的稿件，圆桌会列出稿件、赞同的成员和缺席的成员。单独回复“采纳现有表决稿”即可按你的决定收尾；也可以补充意见继续讨论。
-
-### 对话
-
-- **＋ 新对话**：各家都开新会话。在已有对话里接着发送，会续接这个对话自己的那组会话，上下文不会断。
-- 接着辩论时，圆桌会给每个会话补上错过的发言。反驳和主席综合会标明已读发言的轮次和成员，长答复只补上次节选缺少的部分。原会话找不到时，会重新带上当前任务和最近的相关历史。
-- DeepSeek 在辩论首轮按所选思考强度作答，先写一行阶段结论，再集中查证。最多给三个模型步骤使用工具；达到三步或用完查证时间后，下一步收起工具，直接成稿。查证时间取三分钟和单次超时一半中的较短者。如果整次调用超时，圆桌会保留 DeepSeek 已公开写出的阶段结论，注明核查未完成。该结论只作为讨论材料，正式表决仍需单独投票。
-- 左侧分“项目”（★ 移进来的重要对话）和“最近对话”。✎ 或点顶栏标题改名时，智能体那边的会话名的同步方式因接入方式而异。
-  Codex 会尝试立即同步，Claude 和 Antigravity 会在该对话下次发消息时带上新标题。官方 Gemini CLI 使用会话 ID 续接。
-- 🗑 删除只删圆桌里的记录和归档，智能体那边的会话不受影响。删不掉的文件会列出来，请手动删除。
-- 圆桌用“圆桌-模型｜对话标题”标识会话。Claude 的普通会话可在它的项目文件夹中运行 `claude --resume` 查看。
-
-### 文件和路径
-
-- **选文件 / 选文件夹**：弹出系统窗口选择，也可以粘贴路径。单选外部文件时，支持该模式的席位使用独立临时副本。普通可写任务成功后，只回写选中的原文件；如果原件已被改动，会报告冲突。隔离分工的改动留在工作树。Antigravity 等无法限制单文件写入的后端会提示改用上传副本。选整个目录则允许访问其内容。
-- **上传**（或把文件拖进窗口，或在输入框里 **Ctrl+V 粘贴截图 / 图片 / 复制的文件**）：复制到共享工作区 `workspace/uploads/`，适合小文件。粘贴的截图自动命名为“粘贴的截图-日期时间.png”。
-- 普通任务使用共享工作区 `workspace/` 和本轮获准写入的位置。隔离分工将修改放在分配的 Git 工作树，最后一条消息列出交付提交或保留现场。
-
-### 读文件
-
-把要参考的文件或目录加到本轮，成员按各自工具的权限读取。Claude 在只读轮次对 Read、Grep 和 Glob 应用当前用户的凭据保护，涵盖 Claude、Codex、Gemini、DeepSeek 的已知登录文件和 SSH 目录。只读轮次里 Claude 还能运行单条只读 git 命令（log、show、status、diff、ls-files 等），由钩子逐条核对：不能串联、重定向，不能带写文件或读仓库外文件的选项（如 `--output`、`--no-index`）。隔离分工里只读席位仍不能运行命令。
-Claude 还配有只读附件工具（`tools/docreader_mcp.py`），支持
-Word / Excel / PowerPoint（直接解析 .docx、.xlsx、.pptx；旧 .xls 由 xlrd 读取工作表和已缓存的值，无法读取时提示转换；旧 .doc 和 .ppt 请先转换为对应新格式）。读取附件不会启动本机 Office。还支持 PDF（Poppler 或 pypdfium2）、图片、视频（基本信息 + 抽几帧画面，用 imageio-ffmpeg 自带的 ffmpeg）、
-音频、zip 压缩包、其他二进制文件。附件工具只读取本轮开放的来源，也会检查凭据路径。
-
-### 允许改文件
-
-勾选后，Claude 使用 `acceptEdits`，Codex 和 DeepSeek 使用 `workspace-write`，官方 Gemini CLI 从 `plan` 切到 `auto_edit`。Antigravity 靠任务指令约束读写。辩论全程只读，互审中负责挑错的席位也只读。Claude 的命令权限在设置里单独开启。
-
-只读任务中的 Claude 默认关闭网页搜索和抓取，可在设置中单独允许。Codex 的只读会话关闭网页搜索，并向原生沙箱请求限制网络。调用模型本身仍需联系对应服务商。Codex 的只读协议没有按目录指定可读范围的字段，Antigravity 和自定义插件也各有自己的权限机制。处理保密文件时，请按所选后端的实际权限决定可用席位。
-
-### 额度和上下文
-
-点参会条上的模型名，或输入坞右下角的 ◔ 用量，可以看账号剩余额度和下次刷新时间（Codex 自动查询；Claude 发一次任务后显示，或点“查询额度”；
-Antigravity 没有公开接口），以及这个对话的上下文占用和缓存命中率。DeepSeek 是按量付费，显示的是账户余额（充值 + 赠送），旁边有充值链接。
-
-## 设置
-
-点开 **⚙ 设置**，可以切换“账号与安装、模型与权限、协作偏好、外观与排版、启动与服务、接入新 AI”六页。右上角的状态条和下方的参会条只显示检测到装好了的 AI，没装的在“账号与安装”里安装。
-
-| 项 | 说明 |
+| Agent | Setup |
 |---|---|
-| 默认模型 | 每家打开界面时默认选中的模型和思考强度；对话里随时可以改 |
-| 允许 Claude 运行命令 | 只在勾了“允许改文件”时生效 |
-| 让 DeepSeek 沿用桌面版登录 | 不勾时 DeepSeek 只认环境变量 `DEEPSEEK_API_KEY`；勾上后用 DeepSeek Harness 桌面版里登录的账号 |
-| 默认模式 | 打开界面时选中的模式 |
-| 单次超时 | Codex、DeepSeek 和官方 Gemini CLI 的单次调用等待时间。Claude 从最后一次输出起计时，最长等待单次超时的 2 倍；超时停止时保留它已写出的内容，并标明可能不完整。Antigravity 从最后一次进展起计时，最长等待单次超时的 4 倍 |
-| 打开方式 | 独立桌面窗口（推荐）、浏览器的应用窗口、默认浏览器的新标签页；下次启动生效 |
-| 关掉网页后自动退出 | 浏览器方式下有效，只对桌面图标 / `start.bat` 启动有效 |
-| 端口 | 改了要关掉圆桌再打开才生效 |
+| Claude Code | Sign in to the `claude` CLI and keep the Claude desktop app open. |
+| ChatGPT Codex | Sign in to the Codex desktop app and keep it open. Roundtable finds its bundled Codex executable. |
+| Gemini | The default connection uses the official Gemini CLI. Sign in with Google when prompted. You can also select Antigravity in settings and keep its desktop app open. |
+| DeepSeek | Use DeepSeek Harness or DSH NEXT. Keep the desktop client open, then choose desktop login in settings or set `DEEPSEEK_API_KEY`. |
 
-设置保存在 `config.json`（第一次启动时按 `config.example.json` 的默认值自动生成，属于你自己，不要上传）。其他不常改的项直接编辑这个文件，改完重启生效：
+Roundtable detects the agents you already have. You can add others later from **Accounts & install**. Select a model, reasoning level, and optional role for each participant. Reuse a combination of agents, roles, and permissions by saving it as a workflow template.
 
-| 项 | 说明 |
-|---|---|
-| `agents.<家>.path` | 找不到某家的程序时手动指定路径 |
-| `agents.<家>.project_dir` | 这家的项目文件夹（默认是本文件夹里的 `圆桌claude` 等，不存在会自动建） |
-| `agents.<家>.register_project` | 设成 `false` 就不把对话挂进那家应用的项目里（默认挂） |
-| `agents.claude.allow_mcp` | “允许改文件”时 Claude 还能用的 MCP 工具，如 `["mcp__xxx"]`。MCP 要先用 `claude mcp add --scope user …` 登记给命令行版 Claude |
-| `gemini_backend` | `cli` 使用官方 Gemini CLI（新装默认），`antigravity` 使用桌面应用。也可在“模型与权限”切换，重开圆桌生效 |
+## Files and privacy
 
-## 关闭时正在跑的任务
+- Conversations are stored in `data/jobs/`, local settings in `config.json`, and shared work in `workspace/`. Agents contact their own services. Reviews and debates share participant responses and any file content quoted in them with the other selected participants.
+- Attach a file or folder to give participants access to relevant material. An uploaded file is copied to `workspace/uploads/`. Choosing a folder authorizes access to its contents. File and command permissions depend on the selected backend. Debates run in read-only mode.
+- The web service listens on `127.0.0.1` and is designed for a trusted, single-user machine. Python plugins in `plugins/` execute locally. Use plugins from sources you trust.
+- If you move an existing installation, quit Roundtable first. Use `tools/move_root.py` to preserve workspace, worktree, and agent project references. The uninstaller keeps user data by default. If you choose to delete app data, it removes settings, chat records, session indexes, and logs. User projects, uploads, backups, and plugins are retained.
 
-从托盘确认退出或在控制台正常停止服务时，圆桌取消正在跑的任务，对话里记为“服务关闭，已取消”。Antigravity 可能继续完成已收到的步骤；需要立即停止时，可到 Antigravity 里操作。服务意外退出时，重开后可在原对话查看已经返回的发言。
+## Source and contributions
 
-## 各智能体怎么接入
+The Python server in `server.py` serves the interface in `static/`. The conversation workflows are in `orchestrator.py`, and `agents.py` connects them to each provider. The Windows desktop host and the installer are built from the C# sources in `host/`.
 
-下面的项目目录和会话续接方式适用于普通任务。使用隔离分工时，成员和主持人分别在分配的工作树中开新会话。
+For development, use a Windows machine with Python 3.10 or later. The isolated test runner uses temporary data and simulated agents. [Development and test instructions (中文)](CONTRIBUTING.md) · [Plugin examples](docs/plugin-examples/) · [Full reference (中文)](README.zh-CN.md)
 
-- **Claude Code**：`claude -p`，会话开在 `圆桌claude` 文件夹，同时放行共享工作区和你选的路径。
-  勾“允许改文件”时可以使用 `allow_mcp` 里列出的 MCP。
-- **Codex**：通过 `codex app-server`（桌面版用的同一套协议），会话开在 `圆桌codex` 文件夹，并挂进 Codex 桌面版的“圆桌-codex”项目。
-  你在 Codex 桌面版里点开某条对话时，桌面版会占住它；圆桌再续接时会自动“分叉”一条（名字带“（续）”），内容完整带过去。`codex.use_exec: true` 可退回 `codex exec` 方式。
-- **Gemini（官方 CLI，新装默认）**：`gemini -p -o json`，在 `圆桌gemini` 文件夹运行，只读用 `--approval-mode plan`，允许改文件用 `auto_edit`，`--include-directories` 放行共享工作区和你选的路径；新会话 `--session-id`，之后 `--resume` 接着聊。没登录时先提示登录，不会卡住。
-- **Gemini / Antigravity（可选）**：通过 Antigravity 自带的 `language_server.exe agentapi` 发任务，回复从 Antigravity 的对话记录里读取，
-  对话挂在 Antigravity 的“圆桌gemini”项目下。这是 Antigravity 未公开的接口，Antigravity 更新后可能失效。
-- **DeepSeek**：用 DeepSeek Harness 自带的命令行（`--profile headless --json`），在 `圆桌deepseek` 文件夹运行，
-  `--session-id` 续接会话，模型可选 deepseek-flash / deepseek-v4-pro，审批策略 `never`（不会卡在等待确认）。
-  圆桌开的 DeepSeek 对话会自动挂进桌面版侧边栏的“圆桌deepseek”项目（桌面版下次重启后出现）。
-  你在桌面版里点开某条对话时，桌面版会占住它；圆桌再续接时会把它完整复制一份接着聊（名字带“（续）”）。余额显示在 ◔ 用量里。
+For security reports, follow the project’s [security policy](SECURITY.md).
 
-- **其他编程 AI（插件）**：往圆桌文件夹的 `plugins\` 里放一个 `.json`（描述命令行怎么调用，不用写代码）或 `.py`（`Agent` 子类），重启圆桌就会加载。写法见 [docs/接入新AI.md](docs/接入新AI.md)，设置 → 接入新 AI 里也能直接看，并显示每个插件加载成功还是出错。插件接入的 AI 在共享工作区里运行。
-
-项目会自动建好：每家的项目文件夹默认在圆桌文件夹里（`圆桌claude` 等），不存在就建；Codex、Antigravity、DeepSeek 的应用里没有对应项目就自动新建，已经有的（包括手动建的、改过名的）直接沿用。
-
-每个新会话的第一条消息会说明本轮工作目录和中文答复要求，后续沿用同一会话时省去这段说明。
-
-## 文件
-
-| 文件 | 作用 |
-|---|---|
-| `server.py` | 本地服务、接口、设置、自动退出 |
-| `desktop.py` | 独立桌面窗口（WebView2） |
-| `orchestrator.py` | 四种模式的流程、对话记录 |
-| `debate_ties.py` / `debate_tie_flow.py` | 四席平票的核验、原稿选择和修订流程 |
-| `agents.py` | 各智能体的适配器、通用命令行适配器 `CliAgent` 和插件加载 |
-| `docs/接入新AI.md` / `docs/plugin-examples/` | 新 AI 接入指南（设置页里能看）和插件样例 |
-| `plugins/` | 你自己加的 AI 插件（本机数据，更新不会动，不进 git） |
-| `static/index.html` | 界面骨架（访问令牌那一行必须留在这里，窗口程序靠它读令牌） |
-| `static/app.css` / `static/app.js` | 界面样式和逻辑 |
-| `static/vendor/` | 离线内置的 marked、DOMPurify、KaTeX（含字体）、highlight.js |
-| `host/` | 桌面窗口程序 `圆桌.exe` 的源码、清单和编译脚本 |
-| `config.json` | 你的设置（自动生成；默认值见 `config.example.json`） |
-| `data/jobs/` | 对话记录 |
-| `data/server.log` | 后台运行时的日志 |
-| `data/webview/` | 桌面窗口自己的本地数据（记住的选择等） |
-| `update.ps1` / `更新.bat` / `VERSION.json` | 更新（只换程序文件、先备份）和版本号 |
-| `install.ps1` / `安装.bat` | 一键安装（检查并安装环境、编译窗口程序、建图标；没装的编程智能体跳过） |
-| `host\Setup.cs` / `tools\build_setup.ps1` | 单个 .exe 安装程序（把安装包嵌进去；选位置、解压、自动装环境、登记到“已安装的应用”） |
-| `tools\move_root.py` | 把整个圆桌文件夹搬到别处（`python tools\move_root.py --to D:\新位置`，先退出圆桌）：复制过去并改好设置、对话记录、快捷方式、程序坞和各家应用里记的项目路径；原文件夹留作备份。已登记的工作树保留在 Git 记录的原位置，历史对话继续沿用 |
-| `uninstall.ps1` | 卸载（问你要不要连数据一起删，默认保留） |
-| `setup_gui.ps1` | 图形安装 / 更新窗口（中文 / English）：在后台跑 install.ps1 / update.ps1，显示进度、结果和登录待办 |
-| `INSTALL_FOR_AI.md` / `AGENTS.md` | 给 AI 看的安装和开发说明 |
-| `requirements.txt` | Python 依赖 |
-| `install_shortcut.ps1` | 只创建桌面和开始菜单图标 |
-| `tools/` | 读任意文件工具、DeepSeek 余额查询和项目登记、Codex 启动器等小工具 |
-| `make_icon.py` | 生成图标 |
-| `tests/` | 测试（`python tests/test_xxx.py`；网页测试 `python tests/test_delete_page.py --headless`） |
-
-## 隐私
-
-- 本地网页服务只监听 127.0.0.1。打开首页便可取得本机访问令牌，适用于可信单用户电脑。参与会议的模型会通过各自客户端联系服务商。
-- 互审和辩论会把议题、成员发言及发言中引用的文件内容转交给其他参会服务商。添加材料和选择参会席位时，请同时考虑哪些服务商可以看到这些内容。
-- 设置了 `DEEPSEEK_API_KEY` 时，圆桌查询余额会读取这个环境变量，用它向 DeepSeek 官方余额接口认证。选择沿用桌面版登录时，可由 DeepSeek Harness 代查余额。
-- `plugins/` 中的 Python 插件可在启动时执行本机代码，命令行插件会运行配置的本机程序。只安装你信任并审过的插件。
-- 对话记录、设置、智能体的产出都在本文件夹的 `data/`、`config.json`、`workspace/` 等目录里，已写进 `.gitignore`；分享或上传前请确认没有带上它们。
-
-## 已知限制
-
-- 仅使用 Antigravity 接入 Gemini 时，依赖其未公开的 agentapi，桌面版更新后可能需要适配。官方 Gemini CLI 可独立运行，停止任务时圆桌会结束本次 CLI 调用。
-- Claude 在普通只读任务中可以运行经钩子核验的只读 Git 命令。其他 shell 命令需要“允许改文件”和 Claude 的命令开关；隔离任务和单附件写入会进一步限制命令。
-- Codex 桌面版、DeepSeek Harness 只在启动时读取项目列表，新会话要重开它们才看得到。
-- Claude 和 Antigravity 的会话名在改标题后，要等这个对话下次发消息时才改过去。
-- DeepSeek 在“允许改文件”时跑在它自己的沙箱里，这个沙箱不允许启动浏览器，所以浏览器类测试交给其他几家做。
+Roundtable is licensed under **GPL-3.0-only**. Third-party libraries and fonts retain their own licenses. [Project license](LICENSE) · [Third-party notices](static/vendor/THIRD_PARTY.md)

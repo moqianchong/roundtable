@@ -2,7 +2,7 @@
 
 - **要帮用户安装圆桌**：照 [INSTALL_FOR_AI.md](INSTALL_FOR_AI.md) 做。
 - **要加一个新的编程智能体**：用户自己加的走插件：`plugins\*.json`（`CliAgent`，字段见 [docs/接入新AI.md](docs/接入新AI.md)）或 `plugins\*.py`，`plugins/` 是本机数据。要内置进圆桌的：在 `agents.py` 写一个 `Agent` 子类（类的文档里列了要实现的接口：检测 / 启动 / 状态 / 取消 / 续接），加进 `ADAPTERS`；设置页的默认模型和开关由 `MODEL_FIELD`、`SETTINGS` 声明，不用改 server.py。
-- **要改代码**：先读 [README.md](README.md) 的“各智能体怎么接入”和“文件”两节。改完跑测试：
+- **要改代码**：先读[中文手册](README.zh-CN.md)的“各智能体怎么接入”和“文件”两节。改完跑测试：
   `python -B tests\test_agents.py`、`tests\test_orchestrator.py`、`tests\test_server.py`、`tests\test_review_regressions.py`、
   `tests\test_full_version.py`、`tests\test_launch_codex.py`、`tests\test_native_host.py`，以及网页测试
   `python -B tests\test_delete_page.py --headless`（输出的 JSON 里每项 `"passed": true`）。
