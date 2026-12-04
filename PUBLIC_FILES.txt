@@ -75,6 +75,7 @@ static/vendor/marked.min.js
 static/vendor/purify.min.js
 tests/native_host_checks.cs
 tests/test_agents.py
+tests/test_deepseek_read_scope.py
 tests/test_debate_ties.py
 tests/test_delete_page.py
 tests/test_draft_text.py
@@ -92,6 +93,7 @@ tools/docreader_mcp.py
 tools/dsh_balance.mjs
 tools/dsh_debate_opening.mjs
 tools/dsh_project_flush.pyw
+tools/dsh_read_scope.mjs
 tools/install_paths.ps1
 tools/launch_codex.pyw
 tools/move_root.py

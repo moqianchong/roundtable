@@ -331,10 +331,11 @@ class TestDebateCatchUp(unittest.TestCase):
         deepseek = RecordingSeat("deepseek")
         self.engine.agents["deepseek"] = deepseek
         with patch.object(deepseek, "ask", wraps=deepseek.ask) as asked:
-            self.turn("debate", "评估项目的新进展", ["deepseek", "peer"],
+            self.turn("debate", "查询 GitHub，评估项目的新进展", ["deepseek", "peer"],
                       {"lead": "deepseek", "rounds": 1, "models": {"deepseek": "test-model@max"}})
         calls = asked.call_args_list
         self.assertEqual([bool(c.kwargs.get("deepseek_debate_opening")) for c in calls], [True, False, False])
+        self.assertEqual([bool(c.kwargs.get("deepseek_web_first")) for c in calls], [True, False, False])
         self.assertTrue(all(c.kwargs["model"] == "test-model@max" for c in calls))
 
     def test_timeout_checkpoint_is_archived_as_provisional_and_cannot_supply_a_ballot(self):
@@ -1557,12 +1558,12 @@ class TestLegacyDirectoryNotices(unittest.TestCase):
 
 
 class TestDeepSeekDebateOpening(unittest.TestCase):
-    def debate(self, agenda=None):
+    def debate(self, agenda=None, request="比较延长开放时间与增加馆藏，预算固定。"):
         with tempfile.TemporaryDirectory() as ws:
             opts = {"lead": "deepseek", "rounds": 1, "models": {"deepseek": "deepseek-flash@max"}}
             engine, job = make_engine("debate", ["deepseek", "peer"], ws, opts)
             job.turns = 1
-            job.turn_prompt = "比较延长开放时间与增加馆藏，预算固定。"
+            job.turn_prompt = request
             if agenda:
                 job.opts["decision_context"] = "用户已确认按周末到馆人数衡量。"
             calls = {}
@@ -1573,6 +1574,34 @@ class TestDeepSeekDebateOpening(unittest.TestCase):
                     patch.object(engine, "ask", side_effect=answer):
                 engine._debate(job)
             return calls
+
+    def test_web_first_uses_the_current_user_request_only(self):
+        agenda = Mock(full="上场议程：联网查询 GitHub 仓库", chair_brief="上网核查", chair_index=4)
+        for request, expected in (
+            ("已上传 GitHub 开源，查询github上同类型项目。", True),
+            ("请在 GitHub 上查找同类项目，再比对选中的目录。", True),
+            ("Search GitHub for comparable projects and verify their READMEs.", True),
+            ("请联网", True), ("请查网", True), ("这题请上网，查完再总结", True),
+            ("Search the web for similar apps.", True), ("Search online.", True),
+            ("Please do a web search.", True),
+            ("不要修改文件，请上网查证。", True),
+            ("请勿联网，仅核对本地已有的 GitHub 源码。", False),
+            ("不用上网，检查之前的查询 GitHub 结果。", False),
+            ("Do not search the web; review the attached GitHub source.", False),
+            ("Don't do a web search. Check local files only.", False),
+            ("No web search, just inspect the code.", False),
+            ("不要在 GitHub 上查询，请只分析源码。", False),
+            ("请用本地源码介绍 GitHub 的搜索功能和网页搜索模块。", False),
+            ("Explain the web search feature in the attached file.", False),
+            ("给本地项目写一个 GitHub Actions 工作流。", False),
+            ("继续讨论这项分歧", False),
+        ):
+            with self.subTest(request=request):
+                calls = self.debate(agenda, request)
+                opening = calls.pop(("deepseek", "第 1 轮 · 各自回答"))
+                self.assertEqual(getattr(opening, "deepseek_web_first", False), expected)
+                self.assertEqual("第一批工具" in opening, expected)
+                self.assertTrue(all(not getattr(p, "deepseek_web_first", False) for p in calls.values()))
 
     def test_fresh_question_bounds_only_deepseek_opening(self):
         calls = self.debate()

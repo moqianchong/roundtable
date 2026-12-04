@@ -2,16 +2,22 @@
 export const name = 'roundtable-debate-opening'
 export const inject = ['headlessStartup']
 
-export function apply(ctx, { budgetSeconds }) {
+export function apply(ctx, { budgetSeconds, webFirst = false }) {
   if (!Number.isFinite(budgetSeconds) || budgetSeconds < 0) {
     throw new TypeError('budgetSeconds must be a non-negative duration')
   }
   const deadline = performance.now() + budgetSeconds * 1000
-  let owner, turn, timer, restoreTools, removeReminder
+  let owner, turn, timer, restoreTools, removeReminder, restoreFirstBatch
   let steps = 0, started = false
+
+  function endFirstBatch() {
+    restoreFirstBatch?.()
+    restoreFirstBatch = undefined
+  }
 
   function wrapUp() {
     if (turn === undefined || restoreTools) return
+    endFirstBatch()
     restoreTools = owner.ctx.tools.restrict({ allow: [] })
     removeReminder = owner.ctx.systemPrompt.context({
       name: 'roundtable-debate-opening-wrap-up', order: 1000, required: true,
@@ -22,15 +28,31 @@ export function apply(ctx, { budgetSeconds }) {
   function finish() {
     clearTimeout(timer)
     turn = undefined
+    endFirstBatch()
     removeReminder?.()
     restoreTools?.()
     removeReminder = restoreTools = undefined
   }
 
-  ctx.on('agent/created', ({ agent }) => {
+  ctx.on('agent/created', async ({ agent }) => {
     const requested = ctx.headlessStartup.sessionId
     if (!owner && agent.session.header.origin !== 'subagent' && (!requested || agent.id === requested)) {
       owner = agent
+      if (!webFirst) return
+      // agent/created is awaited before the first tool snapshot, including resumed sessions.
+      const web = agent.ctx.get('web')
+      if (!web) return
+      const provider = agent.model?.current()?.provider
+      const ready = []
+      for (const [tool, check] of [['web_search', 'searchReady'], ['web_fetch', 'fetchReady']]) {
+        if (!agent.ctx.tools.get(tool, agent) || !web[check]) continue
+        try {
+          if (await web[check](provider)) ready.push(tool)
+        } catch {
+          // An unavailable provider leaves the other web tool or the normal local fallback available.
+        }
+      }
+      if (ready.length) restoreFirstBatch = agent.ctx.tools.restrict({ allow: ready })
     }
   })
   ctx.on('session/event', (session, event) => {
@@ -47,7 +69,10 @@ export function apply(ctx, { budgetSeconds }) {
     } else if ((event.type === 'step/end' || event.type === 'turn/end') && event.data.turn === turn) {
       if (event.type === 'turn/end') finish()
       // DSH 在 pre-step 之前已取得工具快照。上一批工具结算后收起，下一步才会看到空列表。
-      else if (++steps >= 3 || performance.now() >= deadline) wrapUp()
+      else {
+        endFirstBatch()
+        if (++steps >= 3 || performance.now() >= deadline) wrapUp()
+      }
     }
   })
   ctx.on('dispose', finish)

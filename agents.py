@@ -189,6 +189,7 @@ class RunHandle:
     procs: list = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
     cancelled: bool = False
+    cancelled_at: float | None = None
 
     def add(self, p):
         """登记子进程；如果已经取消，立刻结束它并抛 AgentCancelled（调用方负责回收）。"""
@@ -207,6 +208,8 @@ class RunHandle:
     def cancel(self):
         # 锁内只做标记和取列表；taskkill 在锁外做，避免卡住其他线程的 add/remove
         with self.lock:
+            if not self.cancelled:
+                self.cancelled_at = time.time()
             self.cancelled = True
             procs = list(self.procs)
         for p in procs:
@@ -1082,7 +1085,7 @@ class Agent:
 
     def ask(self, prompt, workspace, write, timeout, handle=None, model=None, sessions=None,
             extra_dirs=None, stats=None, preamble="", on_state=None, notices=None, fresh_prompt=None,
-            expected_session_id=None, deepseek_debate_opening=False, isolated_worktree=None, read_paths=None,
+            expected_session_id=None, deepseek_debate_opening=False, deepseek_web_first=False, isolated_worktree=None, read_paths=None,
             scoped_files=False) -> str:
         """sessions：这次对话自己的会话表（网页里每个对话一份）；不传就用全局 sessions.json。
         extra_dirs：用户指定的本机目录，要给智能体放行读取（允许改文件时也可写）。
@@ -1104,6 +1107,7 @@ class Agent:
         _LOCAL.state_cb = on_state
         _LOCAL.notices = notices if notices is not None else []
         _LOCAL.deepseek_debate_opening = deepseek_debate_opening and self.key == "deepseek" and not write
+        _LOCAL.deepseek_web_first = _LOCAL.deepseek_debate_opening and deepseek_web_first
         lock = store.key_lock(key)
         opening = _OPENING.set((preamble, fresh_prompt))
         try:
@@ -1157,6 +1161,7 @@ class Agent:
             _LOCAL.state_cb = None
             _LOCAL.notices = None
             _LOCAL.deepseek_debate_opening = False
+            _LOCAL.deepseek_web_first = False
 
     def _ask(self, prompt, workspace, write, timeout, handle, model, key):
         raise NotImplementedError
@@ -2046,7 +2051,7 @@ _STEP_FAILED = ("ERROR", "FAILED", "CANCELED", "CANCELLED")
 # 后台任务：开始时写一步 “Tool is running as a background task with task id: <id>”（状态一直是 RUNNING），
 # 完成时另发系统消息 “Task id "<id>" finished ...”
 _BG_TASK = re.compile(r"running as a background task with task id:\s*(\S+)", re.I)
-_BG_TASK_DONE = re.compile(r'Task id "([^"]+)" (?:finished|completed|failed|was cancelled|cancelled)', re.I)
+_BG_TASK_DONE = re.compile(r'Task id "([^"]+)" (?:finished|completed|failed|(?:was )?cancell?ed)\b', re.I)
 GEMINI_MAX_FACTOR = 4   # Gemini 一直有进展时最多等单次超时的几倍
 GEMINI_BACKGROUND_UNKNOWN = "Gemini 在 Antigravity 里可能还在继续做这一步（Antigravity 没有提供从外面取消的办法），需要的话到 Antigravity 里点停止"
 GEMINI_STOPPED = "已放弃，之后的结果将忽略。" + GEMINI_BACKGROUND_UNKNOWN + "。"
@@ -2448,8 +2453,6 @@ class AntigravityAgent(Agent):
         last_size, stable_since = -1, start
         last_activity = start
         while time.time() < min(hard_deadline, last_activity + timeout):
-            if handle and handle.cancelled:
-                raise AgentCancelled(GEMINI_STOPPED)
             p = path or self._transcript(conv)
             if os.path.exists(p):
                 size = os.path.getsize(p)
@@ -2457,13 +2460,28 @@ class AntigravityAgent(Agent):
                     last_size, stable_since = size, time.time()
                     last_activity = stable_since
             new = self._read_steps(p)[after:]
+            if after:
+                # 续接前同一原生会话可能还有迟到的旧步骤。新用户消息才是本轮起点。
+                boundary = next((i for i, step in enumerate(new) if step.get("type") == "USER_INPUT"
+                                 and step.get("source") == "USER_EXPLICIT"), len(new))
+                new = new[boundary:]
+            stopping = bool(handle and handle.cancelled)
+            if stopping:
+                # 只收下停止前已写入当前回合的最终正文。停止后的客户端输出不会补进会议。
+                if not new or not os.path.isfile(p) or handle.cancelled_at is None or os.path.getmtime(p) > handle.cancelled_at:
+                    raise AgentCancelled(GEMINI_STOPPED)
             if new:
                 steps = self._latest_steps(new)
                 last = steps[-1]
                 quiet = time.time() - stable_since
                 # 只有回合真正结束（最后一步是不带工具调用的 DONE 回复，且没有仍在进行的步骤）并稳定一段时间才算完。
                 # 不再用“日志很久没动”兜底：工具还在跑时宁可等到超时，也不提前拿半截回复。
-                if self._turn_finished(new) and quiet >= stable:
+                if self._turn_finished(new) and (quiet >= stable or stopping):
+                    content = last.get("content") or ""
+                    if stopping and not content.strip():
+                        raise AgentCancelled(GEMINI_STOPPED)
+                    if content.strip():
+                        _stats()["_antigravity_final"] = True
                     m = [s for s in new if s.get("source") == "MODEL" and s.get("input_tokens")]
                     if m:
                         inp, cache = m[-1].get("input_tokens") or 0, m[-1].get("cache_read_tokens") or 0
@@ -2471,7 +2489,9 @@ class AntigravityAgent(Agent):
                         _stats().update({"context_tokens": inp, "context_window": win, "context_pct": pct(inp, win),
                                          "cache_pct": pct(cache, inp if cache <= inp else inp + cache)})
                     # 回复只取最后那条最终回复；它为空时不能拿前面调用工具前的开场白充数
-                    return last.get("content") or "（Antigravity 没有给出文字回复）"
+                    return content or "（Antigravity 没有给出文字回复）"
+                if stopping:
+                    raise AgentCancelled(GEMINI_STOPPED)
                 if last.get("status") in _STEP_FAILED:
                     raise AgentError(f"Antigravity 运行出错：{str(last.get('content', ''))[:2000]}")
             time.sleep(1.5)
@@ -2693,7 +2713,7 @@ class DshProjects:
 class DeepSeekAgent(Agent):
     """DeepSeek Harness 自带的命令行 dsh，用 headless 模式：一次一问、输出 JSON 事件、按会话 ID 续接。
 
-    - 权限：只读用 read-only 预设，允许改文件用 workspace-write 预设并用 --add-dir 放行共享工作区和用户指定的目录；
+    - 权限：只读用 read-only 预设及本轮文件范围守卫。可写用 workspace-write 预设并用 --add-dir 放行共享工作区和用户指定的目录；
       --approval-policy never（不会弹出确认等人）。
     - 模型：headless 没有选模型的参数，用 --patch 叠一层只改 agent-default-model 的配置。
     - 登录：headless 默认只认环境变量 DEEPSEEK_API_KEY；cfg["use_desktop_login"] 为 true 时，
@@ -3010,8 +3030,8 @@ class DeepSeekAgent(Agent):
         return ("已打开 DeepSeek Harness。圆桌调用它的命令行时，需要环境变量 DEEPSEEK_API_KEY，"
                 "或在 ⚙ 设置里勾选“沿用 DeepSeek Harness 桌面版的登录”。设置好后点“我已登录”。")
 
-    def _patch_file(self, model, effort=None, *, opening_budget=None):
-        """写一份补丁：选模型；用户同意时再打开凭据 / 账号插件沿用桌面登录。返回路径（调用方负责删除）。"""
+    def _patch_file(self, model, effort=None, *, opening_budget=None, readonly_roots=None):
+        """生成本次启动的模型、登录及工具权限补丁。调用方在进程退出后删除。"""
         # 沿用桌面版登录时走账号通道（deepseek-account，和桌面版一样按账号余额计费）；否则走 API Key 通道
         provider = self.cfg.get("provider") or ("deepseek-account" if self.cfg.get("use_desktop_login") else "deepseek-official")
         lines = ["- id: agent-default-model", "  config:", f"    provider: {provider}", f"    model: {model}"]
@@ -3024,6 +3044,22 @@ class DeepSeekAgent(Agent):
             plugin = (Path(ROOT) / "tools" / "dsh_debate_opening.mjs").as_uri()
             lines += ["- insert:", "    - id: roundtable-debate-opening", f"      name: {json.dumps(plugin)}",
                       "      config:", f"        budgetSeconds: {opening_budget}"]
+            if getattr(_LOCAL, "deepseek_web_first", False):
+                lines.append("        webFirst: true")
+        if readonly_roots is not None:
+            scope_plugin = Path(ROOT, "tools", "dsh_read_scope.mjs")
+            if not scope_plugin.is_file():
+                raise AgentError("缺少 DeepSeek 只读范围组件，无法安全启动本轮")
+            # DSH may continue with an inactive optional plugin. The runner itself
+            # must wait for the guard to install before it can start a model turn.
+            lines += ["- id: headless-runner", "  inject: [headlessStartup, roundtableReadScope]",
+                      "- id: tool-executor-native", "  disabled: false",
+                      "- id: tool-executor-ptc", "  disabled: true",    # Only scoped native tools are served.
+                      "- id: agent-instructions", "  disabled: true",   # Automatically reads ancestor/global files.
+                      "- id: skill-filesystem", "  disabled: true",    # Automatically discovers local skill files.
+                      "- insert:", "    - id: roundtable-read-scope",
+                      f"      name: {json.dumps(scope_plugin.as_uri())}", "      config:",
+                      f"        roots: {json.dumps(readonly_roots, ensure_ascii=False)}"]
         fd, path = tempfile.mkstemp(prefix="dsh_patch_", suffix=".yml")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
@@ -3041,7 +3077,8 @@ class DeepSeekAgent(Agent):
         cwd = self.execution_dir(workspace)
         # 普通首轮最多查三分钟；短超时给成稿至少留出一半时间。
         opening_budget = min(180, timeout / 2) if getattr(_LOCAL, "deepseek_debate_opening", False) else None
-        patch = self._patch_file(mbase, effort or None, opening_budget=opening_budget)
+        patch = self._patch_file(mbase, effort or None, opening_budget=opening_budget,
+                                 readonly_roots=None if write else _read_roots(workspace, cwd))
         env = dict(os.environ if write else _readonly_env("deepseek"), ELECTRON_RUN_AS_NODE="1")
         try:
             base = [electron, "--expose-internals", cli, "--profile", "headless", "--patch", patch, "--json",

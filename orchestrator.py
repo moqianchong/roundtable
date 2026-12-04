@@ -43,6 +43,23 @@ def browser_rounds(value):
     return value if value <= 2**53 - 1 else str(value)
 
 
+def requests_web_lookup(request):
+    """只判断用户本轮是否明确要求查网；工作流提示、旧议程和附件不参与。"""
+    source = r"(?:网上|网络|网页|官网|官方网站|github|https?://|\b(?:the web|internet|online)\b)"
+    lookup = (r"(?:搜索|查找|查询|查看|检索|核实|核对|打开|访问|浏览|搜(?!索)|查(?!找|询|看)|"
+              r"\b(?:search|browse|look up|check|verify|visit|fetch)\b)(?!功能|模块|接口|\s+features?\b)")
+    near = r"[^。！？；，,.!?;\n]{0,32}?"
+    action = (rf"{lookup}{near}{source}|{source}\s*(?:上|里|中)?\s*{lookup}|"
+              r"(?:联网|上网|查网|网搜)(?=\s*(?:查|核|搜|看|找|对比|比较|验证|调研|研究|[，。！？；,;.!?\s]|$))|"
+              r"\b(?:(?:do|run|perform|use)\s+(?:a\s+)?web search|go online|use the (?:web|internet))\b")
+    negative = r"(?:不要|不得|禁止|无需|不用|别|请勿|不能)\s*(?:再|去|在)?|\b(?:do not|don't|never|avoid)\s+"
+    local_only = (r"(?:仅|只)(?:使用|用|查|根据|依据|看|核对)本地|\bonly (?:use |check )?local\b|\blocal \w+ only\b|"
+                  r"\b(?:offline only|no (?:web|online|internet) (?:search|access)|without (?:internet|network|web) access)\b")
+    if re.search(rf"(?:{negative})\s*(?:{action})|{local_only}", request, re.I):
+        return False
+    return bool(re.search(action, request, re.I))
+
+
 def protocol_lines(text):
     """跳过空行，代码及围栏占位，防止示例或正文前的声明成为结尾表态。"""
     lines = []
@@ -1185,6 +1202,7 @@ class Orchestrator:
         write = job.opts.get("write", False) if write is None else write
         agent = self.agents[key]
         deepseek_opening = getattr(prompt, "deepseek_debate_opening", False)
+        deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
         model = (job.opts.get("models") or {}).get(key) or agent.default_model()
         with job.lock:
             events = [] if card_summary else list(job.events)
@@ -1239,7 +1257,7 @@ class Orchestrator:
             try:
                 return self._ask_once(job, key, agent, prompt, title, write, model, t0, call_stats, notices,
                                       on_state, dirs, fresh_prompt, entry.get("id"), deepseek_opening, tree, sessions,
-                                      card_id, card_summary)
+                                      card_id, card_summary, deepseek_web_first=deepseek_web_first)
             except _QuotaWait as q:
                 if tie_verification:
                     job.set_agent_state(key, "failed", "本次平票核验额度不足")
@@ -1262,7 +1280,7 @@ class Orchestrator:
 
     def _ask_once(self, job, key, agent, prompt, title, write, model, t0, call_stats, notices, on_state,
                   dirs=None, fresh_prompt=None, expected_session_id=None, deepseek_opening=False,
-                  tree=None, sessions=None, card_id=None, card_summary=False):
+                  tree=None, sessions=None, card_id=None, card_summary=False, *, deepseek_web_first=False):
         try:
             allowed_dirs = list(dirs) if dirs is not None else self.extra_dirs(job, write=write)
             selected = []
@@ -1299,6 +1317,7 @@ class Orchestrator:
                     fresh_prompt=task_text(fresh_prompt), expected_session_id=expected_session_id,
                     on_state=on_state, notices=notices,
                     **({"deepseek_debate_opening": True} if deepseek_opening else {}),
+                    **({"deepseek_web_first": True} if deepseek_web_first else {}),
                 )
                 if (files.copies and write and not tree and not job.handle.cancelled and isinstance(out, str) and out.strip()
                         and not call_stats.get("_partial_timeout") and not call_stats.get("_deepseek_stage_timeout")):
@@ -1345,10 +1364,11 @@ class Orchestrator:
             sid = call_stats.pop("_session_id", None)
             stage_timeout = call_stats.pop("_deepseek_stage_timeout", False)
             partial_timeout = call_stats.pop("_partial_timeout", False)   # Claude 超时，交回已写出的部分
+            gemini_final = call_stats.pop("_antigravity_final", False)
             if call_stats:
                 with job.lock:
                     job.stats.setdefault(key, {}).update(call_stats)
-        if job.handle.cancelled:
+        if job.handle.cancelled and not (gemini_final and out.strip()):
             job.set_agent_state(key, "cancelled")
             raise AgentCancelled("已取消")
         if (card_id is not None or card_summary) and not (isinstance(out, str) and out.strip()):
@@ -1369,6 +1389,8 @@ class Orchestrator:
             sid = (sessions or job.agent_sessions).get(agent.session_key(model))
         job.emit(key, "output", out, f"{title}（{time.time() - t0:.0f} 秒）", session_id=sid or "",
                  card_id=card_id, card_summary=card_summary)
+        if job.handle.cancelled:
+            raise AgentCancelled("已取消")
         return out
 
     def parallel(self, job, calls, write=None, dirs=None, partial=None):
@@ -3252,6 +3274,7 @@ class Orchestrator:
 
         def opening_prompt(key):
             instructions = first_instructions
+            web_first = key == "deepseek" and requests_web_lookup(job.turn_prompt)
             if key == "deepseek":
                 starting_point = ("依据已有议程或用户已确认的信息，复用仍适用的证据，用一两句话写出对未决问题的初步结论。"
                                   if agenda or job.opts.get("decision_context") else
@@ -3262,6 +3285,8 @@ class Orchestrator:
                                 "只核查最可能改变结论的证据，最多三步；已有材料足够就直接交稿。"
                                 "同一来源已经读过的同一范围，只在内容有变化或需要核对具体矛盾时再查。"
                                 "查证结束后继续提交下述表决稿，说明证据是否改变了判断，将未核实的推测与已核实的事实分开。\n\n"
+                                + ("用户本轮明确要求查网。第一批工具优先使用网页搜索或抓取，核对直接来源。"
+                                   "若联网失败，记录缺少的证据，再用余下批次查本地材料。\n" if web_first else "")
                                 + instructions)
             full = f"任务：\n{task}\n\n{instructions}"
             if not agenda and key != "deepseek":
@@ -3270,6 +3295,7 @@ class Orchestrator:
             prompt = _DebatePrompt(full, resume_task, "", [], 6000, includes_prior_agenda=bool(agenda),
                                    resume_full=chair_first, prior_chair_index=agenda.chair_index if agenda else None)
             prompt.deepseek_debate_opening = key == "deepseek"
+            prompt.deepseek_web_first = web_first
             return prompt
 
         first = self.parallel(job, [(k, opening_prompt(k), "第 1 轮 · 各自回答") for k in targets], write=False)

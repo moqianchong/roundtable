@@ -857,6 +857,39 @@ class GeminiWaitTests(unittest.TestCase):
         steps[3]["content"] = 'Task id "conv-1/task-99" finished'
         self.assertFalse(self.A._turn_finished(steps))
 
+    def test_canceled_background_task_releases_final_reply(self):
+        for status in ("was canceled", "canceled", "was cancelled", "cancelled"):
+            with self.subTest(status=status):
+                steps = self.bg_steps(finished=True)
+                steps[3]["content"] = f'Task id "conv-1/task-2" {status} with result:\nTool execution was canceled'
+                self.assertTrue(self.A._turn_finished(steps))
+
+    def test_stop_only_keeps_current_final_written_before_stop(self):
+        agent = self.A({})
+        old = {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "上一轮"}
+        question = {"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "本轮问题"}
+        pending = self.bg_steps(finished=False)
+        final = self.bg_steps(finished=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            for body, mtime, keep in (
+                    ([], 990, False),
+                    ([old], 990, False),
+                    ([question, *pending], 990, False),
+                    ([question, *final], 1010, False),
+                    ([*pending, question, *final], 990, True)):
+                with self.subTest(body=len(body), mtime=mtime):
+                    path.write_text("\n".join(json.dumps(row) for row in [old, *body]), encoding="utf-8")
+                    os.utime(path, (mtime, mtime))
+                    handle = agents.RunHandle()
+                    with mock.patch.object(agents.time, "time", return_value=1000):
+                        handle.cancel()
+                    if keep:
+                        self.assertEqual(agent._wait_transcript("conv", 20, handle, 1, path), "全部完成")
+                    else:
+                        with self.assertRaisesRegex(AgentCancelled, "已放弃"):
+                            agent._wait_transcript("conv", 20, handle, 1, path)
+
     def run_wait(self, sizes, timeout=60, steps=None):
         """sizes(t) -> 日志大小（模拟有没有进展），返回 (结果或异常, 用了多少秒)。"""
         a = self.A({"stable_seconds": 2})
@@ -1214,11 +1247,14 @@ class DeepSeekAdapter(unittest.TestCase):
         with mock.patch.object(agents, "_run", side_effect=capture):
             for opening, timeout in ((True, 900), (True, 30), (False, 900)):
                 a.ask("问", self.ws, False, timeout, model="deepseek-flash@max", sessions=store,
-                      deepseek_debate_opening=opening)
+                      deepseek_debate_opening=opening, deepseek_web_first=(timeout == 900))
         plugin = (ROOT / "tools" / "dsh_debate_opening.mjs").resolve().as_uri()
         self.assertIn(plugin, patches[0])
         self.assertIn("budgetSeconds: 180", patches[0])
         self.assertIn("budgetSeconds: 15", patches[1])
+        self.assertIn("webFirst: true", patches[0])
+        self.assertNotIn("webFirst:", patches[1])
+        self.assertNotIn("webFirst:", patches[2])
         self.assertNotIn(plugin, patches[2])
         self.assertTrue(all("reasoningEffort: max" in p for p in patches))
 
@@ -1677,23 +1713,26 @@ class DshDebateOpening(unittest.TestCase):
         script = r"""
 import assert from "node:assert/strict";
 import { apply } from "./tools/dsh_debate_opening.mjs";
-const run = async (nativeTurn, seconds, waitAt = 0, early = false) => {
+const run = async (nativeTurn, seconds, waitAt = 0, early = false, webReady = undefined) => {
   const events = new Map();
   const session = {header:{id:"chosen"}};
-  let available = ["read"], wrap = "";
+  const all = webReady ? ["read", ...webReady] : ["read"];
+  let available = [...all], wrap = "";
   const agent = {id:"chosen", session, ctx:{
-    tools:{restrict({allow}) {
-      assert.deepEqual(allow, []); available = []; return () => {available = ["read"]};
+    get(key) { if (key === "web") return {searchReady: () => all.includes("web_search"),
+                                          fetchReady: () => all.includes("web_fetch")}; },
+    tools:{get(name) { return all.includes(name) ? {name} : undefined; }, restrict({allow}) {
+      assert.ok(allow.every(name => all.includes(name))); available = [...allow]; return () => {available = [...all]};
     }},
     systemPrompt:{context({text}) {wrap = text; return () => {wrap = ""};}}
   }};
   const ctx = {headlessStartup: {sessionId: nativeTurn > 1 ? "chosen" : undefined},
     on(name, callback) { events.set(name, callback); return () => events.delete(name); }};
-  apply(ctx, {budgetSeconds:seconds});
+  apply(ctx, {budgetSeconds:seconds, webFirst:webReady !== undefined});
   const fire = (name, ...args) => events.get(name)?.(...args);
   const emit = (type, turn, step, source=session) => fire("session/event", source, {type,data:{turn,step}});
   const child = {id:"child",session:{header:{origin:"subagent"}},ctx:{}};
-  fire("agent/created", {agent:child}); fire("agent/created", {agent});
+  await fire("agent/created", {agent:child}); await fire("agent/created", {agent});
   emit("turn/start",nativeTurn);
   emit("turn/start",38,undefined,child.session);
   for (let i=1;i<=5;i++) emit("step/end",38,i,child.session);
@@ -1708,10 +1747,10 @@ const run = async (nativeTurn, seconds, waitAt = 0, early = false) => {
   }
   assert.deepEqual(answers, ["fixture final"]);
   emit("turn/end",nativeTurn);
-  assert.deepEqual(available, ["read"]);
+  assert.deepEqual(available, all);
   emit("turn/start",nativeTurn+1);
   for (let i=1;i<=5;i++) emit("step/end",nativeTurn+1,i);
-  assert.deepEqual(available, ["read"]);
+  assert.deepEqual(available, all);
   fire("dispose");
   return handed;
 };
@@ -1719,6 +1758,12 @@ assert.deepEqual(await run(1,60), [["read"],["read"],["read"],[]]);
 assert.deepEqual(await run(17,60), [["read"],["read"],["read"],[]]);
 assert.deepEqual(await run(22,0.03,2), [["read"],[]]);
 assert.deepEqual(await run(23,60,0,true), [["read"]]);
+const both = ["web_search","web_fetch"];
+const all = ["read",...both];
+assert.deepEqual(await run(1,60,0,false,both), [both,all,all,[]]);
+assert.deepEqual(await run(18,60,0,false,["web_fetch"]), [["web_fetch"],["read","web_fetch"],["read","web_fetch"],[]]);
+assert.deepEqual(await run(1,60,0,false,[]), [["read"],["read"],["read"],[]]);
+assert.deepEqual(await run(2,0.03,1,false,both), [[]]);
 """
         result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script],
                                 cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=12)
@@ -1920,6 +1965,25 @@ class P0Stability(unittest.TestCase):
         self.wait(job)
         self.assertEqual(job.summary()["agent_state"]["g"]["state"], "abandoned")
         self.assertTrue(agents.GEMINI_STOPPED.startswith("已放弃，之后的结果将忽略"))
+
+    def test_stop_keeps_finished_gemini_reply_without_advancing_debate(self):
+        path = Path(self._tmp.name) / "transcript.jsonl"
+        path.write_text(json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                                    "content": "本轮最终答复"}), encoding="utf-8")
+        agent = agents.AntigravityAgent({})
+        def gem(prompt, ws, write, timeout, handle, **kw):
+            handle.cancel()
+            with mock.patch.object(agents._LOCAL, "stats", kw["stats"], create=True):
+                return agent._wait_transcript("conv", timeout, handle, path=path)
+        eng, seats = self.engine({"g": gem, "other": lambda *a, **kw: "另一席答复"})
+        job = eng.start("debate", "问题", ["g", "other"], [], {"rounds": 5})
+        self.wait(job)
+        self.assertEqual(job.state, "cancelled")
+        self.assertEqual([e["text"] for e in job.events if e["agent"] == "g" and e["kind"] == "output"],
+                         ["本轮最终答复"])
+        self.assertEqual(job.summary()["agent_state"]["g"]["state"], "done")
+        self.assertEqual(seats["g"].ask.call_count, 1)
+        self.assertLessEqual(seats["other"].ask.call_count, 1)
 
     def test_antigravity_precheck(self):
         a = agents.AntigravityAgent({"use_agentapi": True})

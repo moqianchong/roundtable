@@ -38,7 +38,7 @@ Starting in 2.2.0, agents are asked to reply in the language of your question. A
 | **Review** | One agent drafts while the others review it. In relay mode, each agent improves the previous agent’s result in turn. |
 | **Debate** | Two or more agents answer independently, challenge each other’s reasoning, and vote on proposals. Each agent can approve multiple drafts and mark a first choice. |
 
-Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation.
+Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation. When a debate question explicitly asks for web research, DeepSeek starts with its available web tools and can check local sources in later steps.
 
 ## Connect agents
 
@@ -54,7 +54,7 @@ Roundtable detects the agents you already have. You can add others later from **
 ## Files and privacy
 
 - Conversations are stored in `data/jobs/`, local settings in `config.json`, and shared work in `workspace/`. Agents contact their own services. Reviews and debates share participant responses and any file content quoted in them with the other selected participants.
-- Attach a file or folder to give participants access to relevant material. An uploaded file is copied to `workspace/uploads/`. Choosing a folder authorizes access to its contents. File and command permissions depend on the selected backend. Debates run in read-only mode.
+- Attach a file or folder to give participants access to relevant material. In read-only mode, DeepSeek can read its project, the shared workspace and the files or folders you select for that turn. An uploaded file is copied to `workspace/uploads/`. Choosing a folder authorizes access to its contents. File and command permissions depend on the selected backend. Debates run in read-only mode.
 - The web service listens on `127.0.0.1` and is designed for a trusted, single-user machine. Python plugins in `plugins/` execute locally. Use plugins from sources you trust.
 - If you move an existing installation, quit Roundtable first. Use `tools/move_root.py` to preserve workspace, worktree, and agent project references. The uninstaller keeps user data by default. If you choose to delete app data, it removes settings, chat records, session indexes, and logs. User projects, uploads, backups, and plugins are retained.
 
