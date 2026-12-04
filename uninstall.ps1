@@ -61,7 +61,29 @@ function Remove-InstallIntegration {
         if (Test-SameInstallPath $location $Root) { Remove-Item -LiteralPath $key -Recurse -Force }
     }
 }
-function Remove-InstallFiles([bool]$wipe) {
+function Get-InstalledProgramFiles {
+    $public = @(Read-List (Join-Path $PSScriptRoot 'PUBLIC_FILES.txt'))
+    if (-not $public.Count) { throw '缺少受控程序文件表 PUBLIC_FILES.txt，已停止卸载。' }
+    # 新版安装程序可能从临时目录卸载旧版。以目标自己的清单确定它实际拥有的文件。
+    $manifest = Owned-Path 'MANIFEST.txt'
+    $hasManifest = [IO.File]::Exists($manifest)
+    $source = if ($hasManifest) { $manifest } else { Owned-Path 'PUBLIC_FILES.txt' }
+    $installed = @(Read-List $source)
+    if ($installed -notcontains 'server.py' -or $installed -notcontains 'agents.py') {
+        throw '无法从目标安装的 MANIFEST.txt 或 PUBLIC_FILES.txt 确认文件归属。请先恢复原版本的清单。'
+    }
+    # 两种已发行的旧包还含旧宿主源码或图标，仍须旧安装清单列名方可移除。
+    @($public + 'host/SanfangHost.cs' + 'static/gpt.ico') | Where-Object { $installed -contains $_ }
+    if ($hasManifest) { 'MANIFEST.txt' }
+    # 安装时编译的文件不在包清单中。新旧名称仅归生成它的那版宿主所有。
+    if ($installed -contains 'host/RoundtableHost.cs') { 'app/圆桌.exe' }
+    if ($installed -contains 'host/SanfangHost.cs') { 'app/三方会谈.exe' }
+    if ($installed -contains 'host/RoundtableHost.cs' -or $installed -contains 'host/SanfangHost.cs') {
+        'app/Microsoft.Web.WebView2.Core.dll','app/Microsoft.Web.WebView2.WinForms.dll','app/WebView2Loader.dll'
+    }
+    if ($installed -contains 'tools/open_app.cs') { 'tools/open_app.exe' }
+}
+function Remove-InstallFiles([bool]$wipe, [string[]]$safe) {
     $userDirs = @()
     foreach ($name in 'workspace','worktrees','plugins','backups','.git','dist',
                          '圆桌claude','圆桌codex','圆桌gemini','圆桌deepseek',
@@ -77,16 +99,6 @@ function Remove-InstallFiles([bool]$wipe) {
             if ($dir) { $userDirs += [IO.Path]::GetFullPath([IO.Path]::Combine($Root,$dir)).TrimEnd('\') }
         }
     }
-    $safe = @(Read-List (Join-Path $PSScriptRoot 'PUBLIC_FILES.txt'))
-    if (-not $safe.Count) { throw '缺少受控程序文件表 PUBLIC_FILES.txt，已停止卸载。' }
-    $mf = Owned-Path 'MANIFEST.txt'
-    if ([IO.File]::Exists($mf)) {
-        $listed = @(Read-List $mf)
-        $safe = @($safe | Where-Object { $listed -contains $_ })
-    }
-    # 编译步骤产生的固定文件不在程序包中。目录中其他同级文件一律保留。
-    $safe += @('MANIFEST.txt','uninstall.ps1','app/圆桌.exe','app/三方会谈.exe','app/Microsoft.Web.WebView2.Core.dll',
-               'app/Microsoft.Web.WebView2.WinForms.dll','app/WebView2Loader.dll','tools/open_app.exe')
     if ($wipe) {
         $safe += @('config.json','sessions.json','sessions.old.json','data/version.json','data/templates.json','data/server.log')
         $jobs = Owned-Path 'data/jobs'
@@ -120,7 +132,6 @@ function Invoke-Uninstall {
     $title = T '卸载圆桌' 'Uninstall Roundtable'
     if (-not (Ask (T "要卸载圆桌吗？位置：$Root" "Uninstall Roundtable from $Root?"))) { return }
     $wipe = $DeleteData -or (-not $Quiet -and (Ask (T "也删除本安装的设置、会话索引、聊天记录和日志吗？工作区、项目、上传、备份和本机插件会保留在 $Root。" "Also remove settings, session indexes, chats and logs? Workspaces, projects, uploads, backups and plugins will stay in $Root.") 'Warning' 'Button2'))
-    $exes = @((Owned-Path 'app\圆桌.exe'),(Owned-Path 'app\三方会谈.exe'))
     # 和更新器共用同一安装互斥锁，避免两个维护进程相互关闭或移除文件。
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root.ToUpperInvariant()))).Replace('-', '') }
@@ -130,14 +141,16 @@ function Invoke-Uninstall {
     try {
         try { $ownsGuard = $guard.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsGuard = $true }
         if (-not $ownsGuard) { throw '此安装目录正在维护，请稍后重试。' }
-        Remove-StoppedInstall $exes $wipe
+        $files = @(Get-InstalledProgramFiles)
+        $exes = @($files | Where-Object { $_ -in 'app/圆桌.exe','app/三方会谈.exe' } | ForEach-Object { Owned-Path $_ })
+        Remove-StoppedInstall $exes $wipe $files
     } finally {
         if ($ownsGuard) { $guard.ReleaseMutex() }
         $guard.Dispose()
     }
     Tell (T "卸载完成。保留的文件仍在 $Root。" "Uninstalled. Any retained files remain in $Root.")
 }
-function Remove-StoppedInstall($exes, [bool]$wipe) {
+function Remove-StoppedInstall($exes, [bool]$wipe, [string[]]$files) {
     $mine = { Get-Process -Name '圆桌','三方会谈' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $exes -icontains $_.Path } }
     if (& $mine) {
         foreach ($p in @(& $mine)) { & $p.Path --exit }
@@ -154,7 +167,7 @@ function Remove-StoppedInstall($exes, [bool]$wipe) {
     $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
     try {
         $lock.Lock(0, 1)
-        Remove-InstallFiles $wipe
+        Remove-InstallFiles $wipe $files
         Remove-InstallIntegration
     } finally {
         $lock.Dispose()

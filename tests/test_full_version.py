@@ -3447,6 +3447,7 @@ class UpdateScript(unittest.TestCase):
                          "untracked.txt": "user file"}
         self.old = {"VERSION.json": '{"version":"2.0.0"}', "server.py": "# old server",
                     "agents.py": "# old agents", "static/app.js": "// old", "retired.txt": "restore me",
+                    "host/RoundtableHost.cs": "// installed host source", "tools/open_app.cs": "// launcher",
                     "install.ps1": "exit 0"}
         self.new = {**self.old, "VERSION.json": '{"version":"2.0.1"}', "server.py": "# new server",
                     "agents.py": "# new agents", "static/app.js": "// new", "new.txt": "new file"}
@@ -3566,6 +3567,56 @@ exit $LASTEXITCODE
         self.put("MANIFEST.txt", self.old_manifest)
         self.pack()
         self.assert_refused_before_install(self.run_update())
+
+    def test_new_package_path_cannot_take_ownership_of_existing_user_file(self):
+        self.new["LICENSE"] = "new project license"
+        self.pack()
+        self.command.append("-Force")
+        for user_text in ("my own license", self.new["LICENSE"]):
+            with self.subTest(user_text=user_text):
+                self.put("LICENSE", user_text)
+                result = self.run_update()
+                self.assert_refused_before_install(result)
+                self.assertIn("LICENSE", result.stdout)
+                self.assert_contents({"LICENSE": user_text})
+        (self.root / "LICENSE").rename(self.root / "my-license.txt")
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contents({"LICENSE": self.new["LICENSE"], "my-license.txt": user_text})
+
+    def test_source_install_uses_its_own_public_file_list(self):
+        (self.root / "MANIFEST.txt").unlink()
+        self.put("PUBLIC_FILES.txt", "\n".join([*self.old, "PUBLIC_FILES.txt"]))
+        self.new["PUBLIC_FILES.txt"] = "\n".join([*self.new, "PUBLIC_FILES.txt"])
+        self.pack()
+        self.put("new.txt", "source user file")
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("new.txt", result.stdout)
+        self.assertFalse(self.trace.exists())
+        self.assert_contents({**self.old, **self.personal, "new.txt": "source user file"})
+        (self.root / "new.txt").rename(self.root / "mine.txt")
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contents({**self.new, **self.personal, "mine.txt": "source user file"})
+
+    def test_legacy_host_upgrade_preserves_name_the_old_version_never_built(self):
+        self.old_manifest = self.old_manifest.replace("host/RoundtableHost.cs", "host/SanfangHost.cs")
+        self.put("MANIFEST.txt", self.old_manifest)
+        (self.root / "host/RoundtableHost.cs").rename(self.root / "host/SanfangHost.cs")
+        self.put("app/三方会谈.exe", "old generated host")
+        self.put("app/圆桌.exe", "user program")
+        self.pack("[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'app/圆桌.exe'), 'new host')")
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("app/圆桌.exe", result.stdout)
+        self.assertFalse(self.trace.exists())
+        self.assert_contents({"VERSION.json": self.old["VERSION.json"], "app/圆桌.exe": "user program"})
+        (self.root / "app/圆桌.exe").rename(self.root / "app/mine.exe")
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contents({"app/圆桌.exe": "new host", "app/mine.exe": "user program"})
+        self.assertFalse((self.root / "app/三方会谈.exe").exists())
 
     def test_legacy_package_without_manifest_generates_one(self):
         self.pack(manifest=False)
@@ -3705,8 +3756,8 @@ class SetupGui(unittest.TestCase):
                 (install / "tools").mkdir(parents=True)
                 shutil.copy(ROOT / "uninstall.ps1", install)
                 shutil.copy(ROOT / "tools/install_paths.ps1", install / "tools")
-                known = ["server.py", "agents.py", "tools/install_paths.ps1", "PUBLIC_FILES.txt", "uninstall.ps1"]
-                for name in ["server.py", "agents.py", "config.json", "tools/mine.txt", "app/圆桌.exe",
+                known = ["server.py", "agents.py", "host/RoundtableHost.cs", "tools/install_paths.ps1", "PUBLIC_FILES.txt", "uninstall.ps1"]
+                for name in ["server.py", "agents.py", "host/RoundtableHost.cs", "config.json", "tools/mine.txt", "app/圆桌.exe",
                              "workspace/__pycache__/project.pyc", "data/jobs/" + "1" * 32 + ".json"]:
                     file = install / name
                     file.parent.mkdir(parents=True, exist_ok=True)
@@ -3855,7 +3906,7 @@ exit 1
         self.assertIn("if ($OnlyAgents -and -not ($want -contains $a.Key)) { continue }", s)
         u = (ROOT / "uninstall.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("Roundtable", u); self.assertIn("server.py", u)
-        self.assertIn("SanfangHuitan", u); self.assertIn("app\\三方会谈.exe", u)       # 改名前装的也能卸干净
+        self.assertIn("SanfangHuitan", u); self.assertIn("app/三方会谈.exe", u.replace("\\", "/"))
         up = (ROOT / "update.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("'三方会谈codex/'", up); self.assertIn("app\\三方会谈.exe", up)  # 旧文件夹受保护、旧窗口会被关掉
         ins = (ROOT / "install.ps1").read_text(encoding="utf-8-sig")

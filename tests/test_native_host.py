@@ -20,6 +20,57 @@ sys.path.append(str(ROOT))
 import sandbox_tmp  # noqa: E402,F401  （Windows 沙箱下让 tempfile 建的临时目录可写）
 
 
+@unittest.skipUnless(os.name == "nt", "requires Windows PowerShell")
+class StagedUninstallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        self.install = base / "old installation"
+        self.install.mkdir()
+        scripts = base / "new installer"
+        (scripts / "tools").mkdir(parents=True)
+        for name in ["uninstall.ps1", "tools/install_paths.ps1", "PUBLIC_FILES.txt"]:
+            shutil.copyfile(ROOT / name, scripts / name)
+        self.command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(scripts / "uninstall.ps1"), "-InstallRoot", str(self.install), "-Quiet"]
+
+    def put(self, paths, data):
+        for name in paths:
+            file = self.install / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+
+    def test_old_package_and_source_use_their_own_file_lists(self):
+        # The staged uninstall script and public list are both from the newer installer.
+        for manifest, wipe in [("MANIFEST.txt", True), ("PUBLIC_FILES.txt", False)]:
+            with self.subTest(manifest=manifest):
+                owned = ["server.py", "agents.py", "host/SanfangHost.cs", "static/gpt.ico", "tools/open_app.cs"]
+                generated = ["app/三方会谈.exe", "tools/open_app.exe", "app/WebView2Loader.dll"]
+                personal = ["LICENSE", "SECURITY.md", "uninstall.ps1", "app/圆桌.exe"]
+                if manifest == "PUBLIC_FILES.txt":
+                    owned.append(manifest)
+                self.put(owned + generated, b"old program")
+                self.put(personal, b"my personal file")
+                (self.install / manifest).write_text("\n".join(owned), encoding="utf-8")
+                result = subprocess.run(self.command + (["-DeleteData"] if wipe else []),
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for name in owned + generated + [manifest]:
+                    self.assertFalse((self.install / name).exists(), name)
+                for name in personal:
+                    self.assertEqual((self.install / name).read_bytes(), b"my personal file", name)
+
+    def test_without_ownership_evidence_refuses_before_changing_install(self):
+        files = ["server.py", "agents.py", "LICENSE", "uninstall.ps1", "app/圆桌.exe"]
+        self.put(files, b"unchanged")
+        result = subprocess.run(self.command + ["-DeleteData"], capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.install / "data").exists())
+        for name in files:
+            self.assertEqual((self.install / name).read_bytes(), b"unchanged", name)
+
+
 class JobEndpoint(http.server.BaseHTTPRequestHandler):
     jobs = [{"state": "running", "agent_state": {k: {"state": "running"} for k in ("a", "b", "c", "d")}}]
 

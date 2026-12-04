@@ -88,18 +88,13 @@ function Ask($question) {
 # 旧版本更新上来时：旧窗口程序 app\三方会谈.exe、指向它的旧快捷方式、“已安装的应用”里的旧登记，都换成新的。
 # 只动指向这个文件夹的那些；你的数据、旧的智能体项目文件夹（三方会谈claude 等）都不动，照常使用。
 function Migrate-OldName {
-    $oldExe = Join-Path $Root 'app\三方会谈.exe'
     $newExe = Join-Path $Root 'app\圆桌.exe'
-    Assert-InstallPath $oldExe
     Assert-InstallPath $newExe
-    if ((Test-Path -LiteralPath $oldExe) -and (Test-Path -LiteralPath $newExe)) {
-        $busy = @(Get-Process -Name '三方会谈' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $oldExe })
-        if (-not $busy.Count) { Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue }
-    }
     # 旧快捷方式：只在新窗口程序编好了时才换（编译失败时旧的还能用），而且只换原来有的位置（原来没有桌面图标就不新建）
     $shell = New-Object -ComObject WScript.Shell
     if (Test-Path -LiteralPath $newExe) {
         foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+            if (-not $dir) { continue }
             $old = Join-Path $dir '三方会谈.lnk'
             if (-not (Test-Path -LiteralPath $old)) { continue }
             try { Assert-InstallPath $old; $o = $shell.CreateShortcut($old) } catch { continue }
@@ -234,7 +229,7 @@ if (-not $CheckOnly) {
         Note '桌面窗口' '失败' "编译失败（$($_.Exception.Message)）；圆桌会改用 pythonw + 浏览器窗口，功能不受影响"
     }
     if (-not $NoShortcut) {
-        try { & (Join-Path $Root 'install_shortcut.ps1') | Out-Host; Note '快捷方式' '正常' '桌面和开始菜单都有“圆桌”' }
+        try { & (Join-Path $Root 'install_shortcut.ps1') | Out-Host; Note '快捷方式' '正常' '已处理可用的快捷方式位置' }
         catch { Note '快捷方式' '失败' $_.Exception.Message }
     }
     if ($UpdatePhase -eq 'install') { Migrate-OldName }

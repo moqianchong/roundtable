@@ -21,11 +21,9 @@ if (-not (Test-Path $exe)) {
     try { & (Join-Path $root 'host\build.ps1') | Out-Host } catch { Write-Host "编译窗口程序失败，改用 pythonw：$_" }
 }
 $shell = New-Object -ComObject WScript.Shell
-$targets = @(
-    (Join-Path ([Environment]::GetFolderPath('Desktop')) '圆桌.lnk'),
-    (Join-Path ([Environment]::GetFolderPath('Programs')) '圆桌.lnk')
-)
-foreach ($lnk in $targets) {
+foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+    if (-not $dir) { continue }
+    $lnk = Join-Path $dir '圆桌.lnk'
     Assert-InstallPath $lnk
     $s = $shell.CreateShortcut($lnk)
     if ((Test-Path -LiteralPath $lnk) -and -not (Test-InstallShortcut $s $root)) {

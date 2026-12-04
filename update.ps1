@@ -75,8 +75,8 @@ function Read-Version([string]$dir) {
 }
 function Ver([string]$s) { return [version](($s -replace '^[vV]', '') -replace '[^0-9.].*$', '') }
 
-function Read-Manifest([string]$base, [bool]$infer) {
-    $mf = Checked-Path $base 'MANIFEST.txt'
+function Read-Manifest([string]$base, [bool]$infer, [string]$listName = 'MANIFEST.txt') {
+    $mf = Checked-Path $base $listName
     if ([IO.Directory]::Exists($mf)) { throw "清单位置是目录：$mf" }
     if ([IO.File]::Exists($mf)) { $lines = [IO.File]::ReadAllLines($mf) }
     elseif ($infer) {
@@ -122,14 +122,14 @@ function Copy-DataDirectory([string]$source, [string]$dest, [bool]$top) {
 }
 
 # 先在目标同一目录写完整文件，再安装到正式名称。读写失败不会截短旧文件。
-function Install-File([string]$from, [string]$name) {
+function Install-File([string]$from, [string]$name, [switch]$NewOnly) {
     $to = Checked-Path $Root $name
     $dir = [IO.Path]::GetDirectoryName($to)
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     $part = Join-Path $dir ('.roundtable-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         [IO.File]::Copy($from, $part)
-        if ([IO.File]::Exists($to)) { [IO.File]::Replace($part, $to, [NullString]::Value) }
+        if (-not $NewOnly -and [IO.File]::Exists($to)) { [IO.File]::Replace($part, $to, [NullString]::Value) }
         else { [IO.File]::Move($part, $to) }
     } finally { if ([IO.File]::Exists($part)) { [IO.File]::Delete($part) } }
 }
@@ -195,17 +195,38 @@ try {
     if ($parseErrors.Count) { throw "安装包的 install.ps1 无法解析：$($parseErrors[0].Message)" }
     $phasedInstall = $installAst.ParamBlock -and ($installAst.ParamBlock.Parameters.Name.VariablePath.UserPath -contains 'UpdatePhase')
 
+    $hasInstallManifest = [IO.File]::Exists((Checked-Path $Root 'MANIFEST.txt'))
     $oldFiles = @(Read-Manifest $Root $false)
+    $owned = $oldFiles
+    if (-not $hasInstallManifest) {
+        # 源码安装没有包内清单，用旧源码自己的清单确认哪些现有文件允许替换。
+        $owned = @(Read-Manifest $Root $false 'PUBLIC_FILES.txt')
+        if (-not $owned.Count) { throw '缺少旧安装的 MANIFEST.txt 或 PUBLIC_FILES.txt，无法确认文件归属。请从原版本恢复其清单，或另选空目录安装。' }
+    }
     foreach ($rel in $newFiles) {
         if (-not [IO.File]::Exists((Checked-Path $src $rel))) { throw "清单列出的文件不存在：$rel" }
     }
     $gone = @($oldFiles | Where-Object { $newFiles -notcontains $_ })
     $generated = @('app/圆桌.exe', 'app/三方会谈.exe', 'app/Microsoft.Web.WebView2.Core.dll',
                    'app/Microsoft.Web.WebView2.WinForms.dll', 'app/WebView2Loader.dll', 'tools/open_app.exe')
+    # 1.x 和 2.x 构建的宿主名称不同；另一个名称可能属于用户自己的程序。
+    $hasCurrentHost = $owned -contains 'host/RoundtableHost.cs'
+    $hasLegacyHost = $owned -contains 'host/SanfangHost.cs'
+    $ownedGenerated = @(
+        if ($hasCurrentHost) { 'app/圆桌.exe' }
+        if ($hasLegacyHost) { 'app/三方会谈.exe' }
+        if ($hasCurrentHost -or $hasLegacyHost) {
+            'app/Microsoft.Web.WebView2.Core.dll','app/Microsoft.Web.WebView2.WinForms.dll','app/WebView2Loader.dll'
+        }
+        if ($owned -contains 'tools/open_app.cs') { 'tools/open_app.exe' }
+    )
     $managed = @(($newFiles + $gone + $generated + @('MANIFEST.txt')) | Sort-Object -Unique)
     foreach ($rel in $managed) {
         $p = Checked-Path $Root $rel
         $attr = File-Attributes $p
+        if ($null -ne $attr -and $rel -ne 'MANIFEST.txt' -and $owned -notcontains $rel -and $ownedGenerated -notcontains $rel) {
+            throw "新版文件与旧清单以外的现有路径重名：$rel。请先移动或改名该路径，再重试更新。"
+        }
         if ($null -ne $attr -and ($attr -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReadOnly))) {
             throw "程序文件位置为目录或文件为只读：$p"
         }
@@ -287,7 +308,7 @@ try {
     try {
         foreach ($rel in $newFiles) {
             if ($rel -ieq 'VERSION.json') { continue }
-            Install-File (Join-Path $src $rel) $rel
+            Install-File (Join-Path $src $rel) $rel -NewOnly:($owned -notcontains $rel)
             $touched.Add($rel)
         }
         foreach ($rel in $gone) {
@@ -303,9 +324,16 @@ try {
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'install.ps1') @installArgs | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "安装脚本退出码 $LASTEXITCODE" }
 
+        # 改名升级：只有旧版本会生成这个文件，而且新宿主已就绪，才清理旧产物。
+        if ($hasLegacyHost -and $newFiles -contains 'host/RoundtableHost.cs' -and
+            $newFiles -notcontains 'host/SanfangHost.cs' -and $existed.ContainsKey('app/三方会谈.exe') -and
+            [IO.File]::Exists((Checked-Path $Root 'app/圆桌.exe'))) {
+            [IO.File]::Delete((Checked-Path $Root 'app/三方会谈.exe'))
+        }
+
         # 发布版本号与清单是最后一步，两者也参与回滚。
         foreach ($rel in 'MANIFEST.txt','VERSION.json') {
-            Install-File (Join-Path $src $rel) $rel
+            Install-File (Join-Path $src $rel) $rel -NewOnly:($rel -eq 'MANIFEST.txt' -and -not $hasInstallManifest)
             $touched.Add($rel)
         }
     } catch {
