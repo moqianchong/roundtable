@@ -1,0 +1,13 @@
+{
+  "_说明": "自测用的假 AI：把你发的指令原样回一小段。复制到 plugins 文件夹、重启圆桌，右上角会出现“回声测试”。用它确认插件流程通了，再照着写真正的 AI。用完删掉即可。",
+  "key": "echo-test",
+  "label": "回声测试（插件自测）",
+  "short": "回声",
+  "color": "#7a7a7a",
+  "exe": ["python", "py"],
+  "args": ["-X", "utf8", "-c", "import sys, json, uuid; t = sys.stdin.read(); print(json.dumps({'response': '收到，共 %d 字。开头是：' % len(t) + t[:80], 'session_id': uuid.uuid4().hex}, ensure_ascii=False))"],
+  "models": ["default"],
+  "output": "json",
+  "text_field": "response",
+  "install_hint": "需要先装 Python"
+}

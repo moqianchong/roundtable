@@ -1,0 +1,54 @@
+# 运行时数据和个人记录
+data/
+sessions*.json
+/uploads/
+.env
+.env.*
+!.env.example
+*.tmp
+*.log
+__pycache__/
+.venv/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 共享工作区（智能体的产出、上传的文件）
+workspace/
+/worktrees/
+
+# 各家智能体各自的项目文件夹
+圆桌claude/
+圆桌codex/
+圆桌gemini/
+圆桌deepseek/
+# 改名前（三方会谈时期）的旧文件夹：老用户的还在用，同样不要提交
+三方会谈claude/
+三方会谈codex/
+三方会谈gemini/
+三方会谈deepseek/
+
+# 编译出来的程序（用 host\build.ps1 生成）
+app/
+/*.exe
+tools/*.exe
+tools/*.lnk
+
+# 个人设置（首次运行时按 config.example.json 的默认值自动生成）
+config.json
+
+# 打出来的安装包
+dist/
+*.zip
+
+# 更新前的自动备份、打包时生成的文件清单
+backups/
+MANIFEST.txt
+
+# 用户自己加的 AI 插件（接入新 AI；样例在 docs/plugin-examples/）
+plugins/
+
+# 本机开发记录、权利来源未核实的历史图标（独立首发目录也按公开清单排除）
+/PROGRESS.md
+/static/gpt.ico

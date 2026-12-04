@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="roundtable-lang" content="__ROUNDTABLE_LANG__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>圆桌</title>
+<link rel="icon" href="data:image/png;base64,__ROUNDTABLE_ICON__">
+<script nonce="__ROUNDTABLE_NONCE__">
+// 访问令牌。注意：圆桌.exe 用正则从这个页面里读令牌（关窗口时查询任务、通知服务退出），
+// 所以下面这一行必须留在 index.html 里、保持“请求头名, 令牌”的写法，不能挪进 app.js；
+// 也不要在页面别处（包括注释）写出同样形式的“请求头名, 引号字符串”，否则会先被匹配到。
+window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
+// 主题尽早生效，避免先闪一下白屏
+(function () {
+  var mode = "system";
+  try { mode = localStorage.getItem("theme") || "system"; } catch (e) {}
+  var dark = mode === "dark" || (mode === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+})();
+</script>
+<link rel="stylesheet" href="/static/vendor/katex.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app-shell" id="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-top">
+      <button class="btn" type="button" id="newConv">＋ 新对话</button>
+      <button class="icon-btn" type="button" id="sbCollapse" title="收起侧栏">⟨</button>
+    </div>
+    <input class="search" id="jobSearch" type="search" placeholder="搜索对话…" autocomplete="off">
+    <div class="sb-scroll">
+      <div class="group" data-group="pinned">
+        <button class="group-hd" type="button"><span class="arrow">▾</span> 项目（★ 置顶）</button>
+        <div class="group-body" id="pinned"></div>
+      </div>
+      <div class="group" data-group="recent">
+        <button class="group-hd" type="button"><span class="arrow">▾</span> 最近对话</button>
+        <div class="group-body" id="jobs"></div>
+      </div>
+      <div class="hint" role="status" id="jobsStatus"></div>
+      <button class="btn ghost" type="button" id="retryJobs" hidden>重试加载对话</button>
+    </div>
+    <div class="sb-foot">
+      <button class="ws" type="button" id="wsBtn" title="工作区（点击查看文件）">📁 <span id="ws"></span></button>
+      <button class="icon-btn" type="button" id="memBtn" title="项目共享记忆：四家每次都会先读的长期约定">🧠</button>
+      <button class="icon-btn" type="button" id="settingsBtn" title="设置">⚙</button>
+      <button class="icon-btn" type="button" id="themeBtn" title="主题：跟随系统">🌗</button>
+    </div>
+    <div class="sb-resizer" id="sbResizer" title="拖动调整宽度"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+  <main class="workspace-pane">
+    <header class="topbar">
+      <button class="icon-btn" type="button" id="sbOpen" title="展开侧栏">☰</button>
+      <div class="title-wrap">
+        <span class="conv-title idle" id="convTitle" title="点击改名">新对话</span>
+        <span class="tag" id="convMode" hidden></span>
+      </div>
+      <span class="hint" role="status" id="pollStatus"></span>
+      <div class="top-right">
+        <span id="pills"></span>
+        <span class="view-seg" id="viewSeg" title="同一回合多家的回答怎么排">
+          <button type="button" data-view="stream" title="纵向依次排列">纵向</button><button type="button" data-view="tabs" title="用标签切换">标签</button><button type="button" data-view="cols" title="宽屏并排对比">并排</button>
+        </span>
+        <button class="icon-btn" type="button" id="fontDown" title="字号小一点">A−</button>
+        <button class="icon-btn" type="button" id="fontUp" title="字号大一点">A+</button>
+        <button class="icon-btn" type="button" id="widthBtn" title="阅读宽度：标准 / 宽屏">⇔</button>
+        <button class="icon-btn" type="button" id="inspBtn" title="回合目录 / 工作区文件">☷</button>
+      </div>
+    </header>
+    <div class="content-row">
+      <div class="feed-col">
+        <div class="feed-scroll" id="feedScroll">
+          <div class="feed-inner" id="feed"><p class="hint">选择模式和智能体，输入指令，可以拖文件进来。</p></div>
+          <section id="tieDecision" class="feed-inner tie-decision" aria-labelledby="tieTitle" hidden></section>
+        </div>
+        <div class="composer-wrap">
+          <div class="task-board" id="taskBoard" hidden></div>
+          <div class="agent-bar" id="agentBar" hidden></div>
+          <form id="f" class="composer" autocomplete="off">
+            <div class="agents-bar" id="targets"></div>
+            <div class="chips" id="chips"></div>
+            <textarea id="prompt" rows="1" placeholder="输入指令…（Enter 发送，Shift+Enter 换行）"></textarea>
+            <div class="path-row" id="pathRow" hidden>
+              <input id="pathInput" placeholder="粘贴本机路径后回车，如 D:\我的项目（Ctrl+L）">
+              <button class="icon-btn" type="button" id="pathClose" title="收起">×</button>
+            </div>
+            <div class="toolbar">
+              <div class="left">
+                <div class="menu-wrap">
+                  <button class="icon-btn" type="button" id="attachBtn" title="添加文件或路径">＋</button>
+                  <div class="menu" id="attachMenu" hidden>
+                    <button type="button" id="pickFile" title="弹出系统窗口选文件，只把路径交给智能体">选文件</button>
+                    <button type="button" id="pickDir" title="弹出系统窗口选文件夹，只把路径交给智能体">选文件夹</button>
+                    <label title="把文件复制进共享工作区（适合小文件）">上传文件<input type="file" id="file" multiple hidden></label>
+                    <button type="button" id="pastePath">粘贴本机路径…</button>
+                  </div>
+                </div>
+                <div class="seg modes">
+                  <button type="button" data-m="direct" class="on" title="同一条指令同时发给选中的智能体，各自独立回答。">直接</button><button type="button" data-m="collab" title="主持人拆分任务 → 各自并行完成自己那份 → 主持人汇总整合。">分工</button><button type="button" data-m="review" title="作者先完成 → 其他人挑错提问 → 作者逐条回应修改，重复若干轮。">互审</button><button type="button" data-m="debate" title="第 1 轮各自回答 → 看到别人的答案后反驳、修正 → 主席综合共识、分歧和立场变化。全程只读。">辩论</button>
+                </div>
+                <span class="hint" id="modeHint" hidden></span>
+                <label class="mini" id="leadBox">主持<select id="lead"></select></label>
+                <label class="mini" id="styleBox" hidden title="挑错：作者写、其他人挑错、作者改，来回几轮。接力：作者先做，其他人按勾选顺序一个接一个直接接着改。">方式<select id="reviewStyle">
+                  <option value="review" title="作者写、其他人挑错、作者改">挑错</option><option value="relay" title="作者先做，其他人轮流接着改">接力</option></select></label>
+                <label class="mini" id="roundsBox">审查轮数<input type="text" id="rounds" inputmode="numeric" pattern="0*[1-9][0-9]*" required value="1"></label>
+                <div class="menu-wrap">
+                  <button class="icon-btn" type="button" id="tplBtn" title="工作流模板：保存 / 套用 / 导出 / 导入（哪几家、模式、主持、轮数、权限、角色、模型）">▤<span class="lbl"> 模板</span></button>
+                  <div class="menu" id="tplMenu" hidden></div>
+                  <input type="file" id="tplFile" accept=".json,application/json" hidden>
+                </div>
+                <label class="mini" id="isoBox" hidden title="分工 + 允许改文件时：每家在指定的 git 仓库里开一个独立的 worktree 改，做完合并到新分支（不动你当前的分支），冲突会列出来"><input type="checkbox" id="isolate"> 独立 worktree</label>
+                <small id="isoScope" hidden>Claude 的命令和外部工具、Antigravity、未启用系统沙箱的 Gemini CLI 只能按约定限制写入。</small>
+                <label class="perm" id="permBox" title="不勾时各家都只读。勾上后可以改文件，Claude 可能执行命令（设置里可以关），所选文件夹整体可写。"><input type="checkbox" id="write"><span id="permText">🔒 只读</span></label>
+              </div>
+              <div class="right">
+                <div class="menu-wrap">
+                  <button class="icon-btn" type="button" id="usageBtn" title="各家额度与本对话上下文">◔<span class="lbl"> 用量</span></button>
+                  <div class="popover" id="usagePop" hidden style="left:auto;right:0"></div>
+                </div>
+                <button class="btn danger" type="button" id="stop" disabled>■ 停止</button>
+                <button class="btn" id="send">↑ 发送</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+      <aside class="inspector" id="inspector" hidden>
+        <div class="insp-tabs">
+          <button class="tab on" type="button" data-tab="toc">回合目录</button>
+          <button class="tab" type="button" data-tab="files">工作区文件</button>
+          <button class="icon-btn" type="button" id="inspClose" title="收起">×</button>
+        </div>
+        <div class="insp-pane" id="tocPane"><div class="toc" id="toc"><span class="hint">打开一个对话后，这里列出每一轮提问和各阶段回答。</span></div></div>
+        <div class="insp-pane" id="filesPane" hidden>
+          <div class="files-tools">
+            <input id="fileFilter" placeholder="按文件名过滤…">
+            <button class="icon-btn" type="button" id="refreshFiles" title="刷新">⟳</button>
+          </div>
+          <div class="ftree" id="files"></div>
+          <div class="hint" role="status" id="filesStatus"></div>
+        </div>
+      </aside>
+      <div class="insp-scrim" id="inspScrim"></div>
+    </div>
+  </main>
+</div>
+
+<dialog id="settings">
+  <form method="dialog" id="setForm" class="set-layout">
+    <nav class="set-nav">
+      <h2>设置</h2>
+      <button type="button" class="on" data-page="accounts">账号与安装</button>
+      <button type="button" data-page="models">模型与权限</button>
+      <button type="button" data-page="collab">协作偏好</button>
+      <button type="button" data-page="look">外观与排版</button>
+      <button type="button" data-page="launch">启动与服务</button>
+      <button type="button" data-page="addai">接入新 AI</button>
+    </nav>
+    <div class="set-main">
+      <section class="set-page" data-page="accounts">
+        <h3>账号与安装 <span class="hint en">Accounts &amp; install</span></h3>
+        <div class="hint">每家一行：装了的显示登录状态和【登录】/【退出登录】，没装的点【安装】（官方渠道 winget / npm，会打开一个安装窗口）。登录都在浏览器里完成，圆桌不碰你的账号和密码。</div>
+        <div id="acctList" class="acct-list"><div class="hint">正在检查… / Checking…</div></div>
+        <div class="set"><span></span><span><button type="button" class="btn ghost" id="acctRefresh">重新检查 / Refresh</button></span></div>
+        <div class="hint">右上角和参会条只显示检测到装好的 AI。想用这里没有的编程 AI（命令行工具），看左边的【接入新 AI】。</div>
+      </section>
+      <section class="set-page" data-page="addai" hidden>
+        <h3>接入新 AI <span class="hint en">Add another AI</span></h3>
+        <div class="hint">圆桌预留了插件接口：把一个描述文件放进圆桌文件夹的 <code>plugins</code> 里，重启圆桌，新的 AI 就会出现在右上角和参会名单里。大多数命令行 AI 不用写代码，照下面的指南填一份 JSON 就行。</div>
+        <div class="set"><span></span><span class="upd-btns">
+          <button type="button" class="btn" id="pluginOpen">打开插件文件夹</button>
+          <button type="button" class="btn ghost" id="pluginExamples">打开样例文件夹</button>
+          <button type="button" class="btn ghost" id="pluginRefresh">刷新</button>
+        </span></div>
+        <div id="pluginList" class="plugin-list"><div class="hint">正在读取… / Loading…</div></div>
+        <details class="guide" id="addAiGuide" open><summary>新 AI 接入指南（完整）</summary><div class="md-body guide-body" id="addAiGuideBody"><div class="hint">正在读取… / Loading…</div></div></details>
+      </section>
+      <section class="set-page" data-page="models" hidden>
+        <h3>模型与权限</h3>
+        <div class="hint">每次打开时各家默认选中的模型；对话里随时可以改。</div>
+        <label class="set"><span>Gemini 走哪条路</span><select id="setGemini">
+          <option value="cli">官方 Gemini CLI（命令行，用 Google 账号登录；推荐）</option>
+          <option value="antigravity">Antigravity 本地进程（要开着 Antigravity）</option></select></label>
+        <div id="setModels"></div>
+        <label class="set"><span></span><span><input type="checkbox" id="setBash"> 允许 Claude 运行命令（只在勾了“允许改文件”时生效；Claude 跑命令没有沙箱）</span></label>
+        <label class="set"><span></span><span><input type="checkbox" id="setDsLogin"> 让 DeepSeek 沿用 DeepSeek Harness 桌面版的登录（不勾时只认环境变量 DEEPSEEK_API_KEY）</span></label>
+        <div id="setExtra"></div>
+      </section>
+      <section class="set-page" data-page="collab" hidden>
+        <h3>协作偏好</h3>
+        <label class="set"><span>默认模式</span><select id="setMode">
+          <option value="direct">直接下达</option><option value="collab">分工合作</option><option value="review">互相审查</option><option value="debate">辩论</option></select></label>
+        <label class="set"><span>单次超时</span><span><input type="number" id="setTimeout" min="60" max="7200" style="width:90px"> 秒（Claude / Codex 一次回答最多等多久）</span></label>
+        <div class="hint">Gemini 中途停不下来，所以按“有没有进展”算：只要它还在干活就继续等，连续这么久没有新进展才放弃，最长等这个时间的 4 倍。</div>
+      </section>
+      <section class="set-page" data-page="look" hidden>
+        <h3>外观与排版</h3>
+        <div class="hint">外观设置只保存在这台电脑上，马上生效。</div>
+        <label class="set"><span>主题</span><select id="setTheme">
+          <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+        <label class="set"><span>正文字号</span><select id="setFont">
+          <option value="13">13</option><option value="14">14</option><option value="15">15（默认）</option><option value="16">16</option><option value="17">17</option><option value="18">18</option></select></label>
+        <label class="set"><span>阅读宽度</span><select id="setWidth">
+          <option value="normal">标准（860）</option><option value="wide">宽屏（1160）</option></select></label>
+        <label class="set"><span>并行回答</span><select id="setView">
+          <option value="stream">纵向依次排列</option><option value="tabs">标签切换</option><option value="cols">并排对比</option></select></label>
+        <label class="set"><span>界面语言 / Language</span><select id="setLang" data-no-i18n>
+          <option value="zh">中文</option><option value="en">English</option></select></label>
+        <div class="hint">改了会马上刷新页面 / The page reloads when you change it</div>
+      </section>
+      <section class="set-page" data-page="launch" hidden>
+        <h3>启动与服务</h3>
+        <label class="set"><span>打开方式</span><select id="setBrowser">
+          <option value="window">独立桌面窗口（推荐）</option><option value="app">浏览器的应用窗口</option><option value="default">默认浏览器的新标签页</option></select></label>
+        <label class="set"><span></span><span><input type="checkbox" id="setAutoExit"> 浏览器方式下，关掉网页后自动退出（有任务在跑时等它跑完再退）</span></label>
+        <label class="set"><span>端口</span><span><input type="number" id="setPort" min="1024" max="65535" style="width:90px"> 改了要重启才生效</span></label>
+        <div class="hint">打开方式和端口在下次启动时生效。桌面窗口点 × 收到托盘，托盘菜单里“退出圆桌”才真正退出。</div>
+              <h3 style="margin-top:18px">更新</h3>
+        <div class="set"><span>当前版本</span><span><b id="verCur">—</b> <span class="hint">源码预览 · 在线更新已关闭</span></span></div>
+        <div class="set"><span></span><span class="upd-btns">
+          <button type="button" class="btn ghost" id="updZip" title="手上有新的安装包（.zip）时用它更新">用安装包更新…</button>
+        </span></div>
+        <div class="hint">更新只替换程序文件：聊天记录、上传和产出的文件、设置都不会动，更新前还会自动备份到本文件夹的 backups\。圆桌会先关掉，更新完自动重新打开。</div>
+</section>
+      <div class="hint" id="setMsg" role="status"></div>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="setClose">关闭</button>
+        <button class="btn" type="button" id="setSave">保存</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="memDlg">
+  <form method="dialog" class="mem-form">
+    <h3>项目共享记忆</h3>
+    <div class="hint">写四家都要长期记住的东西：项目约定、目录结构、注意事项……每次发任务都会带上（最多前 4000 字）。文件就是共享工作区里的 <code>共享记忆.md</code>，智能体也可以往里补充。</div>
+    <textarea id="memText" rows="16" placeholder="比如：&#10;- 代码用 Python 3.14，缩进 4 个空格&#10;- 测试命令：python -B tests\test_xxx.py&#10;- 不要改 static/vendor 里的文件"></textarea>
+    <div class="hint" id="memMsg" role="status"></div>
+    <div class="dlg-actions">
+      <button class="btn ghost" value="cancel" formnovalidate>关闭</button>
+      <button class="btn" type="button" id="memSave">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg" class="dlg-small">
+  <form method="dialog" id="dlgForm">
+    <h3 id="dlgTitle"></h3>
+    <p id="dlgMsg"></p>
+    <input id="dlgInput" hidden>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" id="dlgCancel">取消</button>
+      <button class="btn" type="submit" id="dlgOk">确定</button>
+    </div>
+  </form>
+</dialog>
+<div class="toasts" id="toasts"></div>
+
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/vendor/katex.min.js"></script>
+<script src="/static/vendor/highlight.min.js"></script>
+<script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

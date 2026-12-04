@@ -1,0 +1,37 @@
+{
+  "port": 8765,
+  "workspace": "workspace",
+  "timeout": 900,
+  "default_mode": "direct",
+  "browser": "window",
+  "auto_exit": true,
+  "gemini_backend": "cli",
+  "language": "zh",
+  "agents": {
+    "claude": {
+      "path": "",
+      "allow_bash": false,
+      "allow_readonly_web": false,
+      "allow_mcp": [],
+      "model": ""
+    },
+    "codex": {
+      "path": "",
+      "model": ""
+    },
+    "gemini": {
+      "path": "",
+      "model": ""
+    },
+    "antigravity": {
+      "gemini_path": "",
+      "model": "",
+      "use_agentapi": true,
+      "agentapi_model": ""
+    },
+    "deepseek": {
+      "model": "",
+      "use_desktop_login": false
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "_说明": "命令行插件模板。把 mycli 换成你要接的命令，再按它 --help 里写的参数改 args / read_args / write_args 等。字段含义见 docs\\接入新AI.md。",
+  "key": "mycli",
+  "label": "My CLI",
+  "short": "MyCLI",
+  "color": "#8a5cf6",
+
+  "exe": ["mycli.exe", "mycli"],
+  "install_hint": "npm install -g my-cli",
+
+  "args": ["-p", "-o", "json"],
+  "prompt_via": "stdin",
+  "read_args": ["--approval-mode", "plan"],
+  "write_args": ["--approval-mode", "auto_edit"],
+
+  "models": ["default", "my-model-pro", "my-model-flash"],
+  "model_args": ["-m", "{model}"],
+  "dir_args": ["--include-directories", "{dir}"],
+
+  "output": "json",
+  "text_field": "response",
+  "session_field": "session_id",
+  "resume_args": ["--resume", "{session}"],
+
+  "login_files": ["~/.mycli/credentials.json"],
+  "login_env": ["MYCLI_API_KEY"],
+  "login_args": ["login"],
+
+  "env": {"MYCLI_NO_UPDATE_CHECK": "1"}
+}
