@@ -203,6 +203,68 @@ class AntigravityNoResend(unittest.TestCase):
                 self.run_ask(a)
             self.assertEqual(self.sent(a), ["send-message"], f"{type(exc).__name__} 后出现了重发")
 
+    def followup(self, rows, before=1):
+        agent = self.make()
+        final = {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "上一轮"}
+        history = [final] * before
+        agent._steps.return_value = history
+        agent._read_steps = mock.Mock(return_value=history)
+        agent.stable_seconds = mock.Mock(return_value=0)
+
+        def send(args, timeout, handle):
+            agent._read_steps.return_value = history + rows(args[-1])
+            return {}
+
+        agent._agentapi = mock.Mock(side_effect=send)
+        now = [100]
+        with mock.patch.object(agents.time, "time", side_effect=lambda: now[0]), \
+                mock.patch.object(agents.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
+            try:
+                return self.run_ask(agent)
+            finally:
+                self.assertEqual(self.sent(agent), ["send-message"])
+
+    @staticmethod
+    def forwarded(body, sender="system"):
+        content = ("The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                   "It is provided by the system as important information to pay attention to.\n\n"
+                   "<SYSTEM_MESSAGE>\n[Message] timestamp=2025-01-01T01:02:03Z "
+                   f"sender={sender} priority=MESSAGE_PRIORITY_HIGH content={body}\n</SYSTEM_MESSAGE>")
+        return {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "status": "DONE", "content": content}
+
+    @staticmethod
+    def reply(body):
+        return {"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": body}
+
+    def test_followup_collects_only_the_forwarded_request(self):
+        def steps(text):
+            return [self.forwarded("旧任务"), self.reply("迟到的旧答复"),
+                    self.forwarded(text), self.reply("本轮完整答复"),
+                    self.forwarded("下一条"), self.reply("下一轮答复")]
+        self.assertEqual(self.followup(steps), "本轮完整答复")
+
+    def test_followup_accepts_explicit_request_with_native_metadata(self):
+        def steps(text):
+            explicit = f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"
+            return [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": explicit}, self.reply("本轮")]
+        self.assertEqual(self.followup(steps), "本轮")
+
+    def test_followup_rejects_unrelated_or_incomplete_boundaries(self):
+        def pending(text):
+            return [self.forwarded(text), self.reply("") | {"tool_calls": [{"name": "read_file"}]},
+                    self.forwarded("下一条"), self.reply("其他回复")]
+        for make_rows in (
+            lambda text: [self.forwarded("引用输入：" + text), self.reply("无关")],
+            lambda text: [self.forwarded(text, sender="task-1"), self.reply("后台任务")],
+            lambda text: [self.forwarded(text) | {"source": "MODEL"}, self.reply("工具记录")],
+            lambda text: [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "其他问题"}, self.reply("无关")],
+            pending,
+        ):
+            with self.subTest(rows=make_rows), self.assertRaises(AgentTimeout):
+                self.followup(make_rows)
+        with self.assertRaises(AgentTimeout):
+            self.followup(lambda text: [self.reply("没有本轮请求")], before=0)
+
     def test_send_failure_opens_new(self):
         a = self.make()
         a._agentapi = mock.Mock(side_effect=[AgentError("conversation gone"),

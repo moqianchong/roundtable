@@ -2060,6 +2060,11 @@ _STEP_FAILED = ("ERROR", "FAILED", "CANCELED", "CANCELLED")
 # 完成时另发系统消息 “Task id "<id>" finished ...”
 _BG_TASK = re.compile(r"running as a background task with task id:\s*(\S+)", re.I)
 _BG_TASK_DONE = re.compile(r'Task id "([^"]+)" (?:finished|completed|failed|(?:was )?cancell?ed)\b', re.I)
+_GEMINI_FORWARDED_REQUEST = re.compile(
+    r"(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n)?<SYSTEM_MESSAGE>\n"
+    r"\[Message\] timestamp=\S+ sender=system priority=MESSAGE_PRIORITY_\w+ content=(.*)\n</SYSTEM_MESSAGE>",
+    re.DOTALL,
+)
 GEMINI_MAX_FACTOR = 4   # Gemini 一直有进展时最多等单次超时的几倍
 GEMINI_BACKGROUND_UNKNOWN = "Gemini 在 Antigravity 里可能还在继续做这一步（Antigravity 没有提供从外面取消的办法），需要的话到 Antigravity 里点停止"
 GEMINI_STOPPED = "已放弃，之后的结果将忽略。" + GEMINI_BACKGROUND_UNKNOWN + "。"
@@ -2356,7 +2361,7 @@ class AntigravityAgent(Agent):
                 # 消息已经送达：等待阶段出的任何错都直接抛出，绝不重发（避免同一任务执行两次）
                 if sent:
                     _store().set(key, conv, name)
-                return self._wait_transcript(conv, timeout, handle, after=before, path=path)
+                return self._wait_transcript(conv, timeout, handle, after=before, path=path, expected_prompt=text)
         data = self._agentapi(["new-conversation", f"--model={model}", f"--title={name}", prepare(True)], timeout, handle)
         conv = ((data.get("response") or {}).get("newConversation") or {}).get("conversationId")
         if not conv:
@@ -2450,11 +2455,45 @@ class AntigravityAgent(Agent):
                 found.update(_BG_TASK_DONE.findall(str(s.get("content") or "")))
         return found
 
-    def _wait_transcript(self, conv, timeout, handle, after=0, path=None):
+    @staticmethod
+    def _request_text(step):
+        """Read the submitted text only from a native request record."""
+        source, kind = step.get("source"), step.get("type")
+        if (source, kind) not in {("USER_EXPLICIT", "USER_INPUT"), ("SYSTEM", "SYSTEM_MESSAGE")}:
+            return None
+        content = (step.get("content") or "").replace("\r\n", "\n")
+        if source == "USER_EXPLICIT":
+            if content.startswith("<USER_REQUEST>\n"):
+                body, closing, metadata = content[len("<USER_REQUEST>\n"):].rpartition("\n</USER_REQUEST>")
+                if closing and (not metadata.strip() or metadata.startswith("\n<ADDITIONAL_METADATA>")):
+                    return body
+            return content
+
+        # agentapi send-message relays the prompt in a system envelope. The
+        # same envelope carries background notifications, under a task sender.
+        match = _GEMINI_FORWARDED_REQUEST.fullmatch(content)
+        return match.group(1) if match else None
+
+    @classmethod
+    def _followup_steps(cls, steps, expected_prompt):
+        start = None
+        for i, step in enumerate(steps):
+            request = cls._request_text(step)
+            if request is None:
+                continue
+            if start is not None:
+                return steps[start:i]
+            if request == expected_prompt or (expected_prompt is None and step.get("source") == "USER_EXPLICIT"):
+                start = i
+        return steps[start:] if start is not None else []
+
+    def _wait_transcript(self, conv, timeout, handle, after=0, path=None, *, expected_prompt=None):
         """等对话记录里出现第 after 步之后的模型回复，且回合已结束、日志在稳定窗口内不再变化。
         path：续接时固定用发送前选定的那份日志，保证 after 的步数对得上。
         超时按“没有进展”算：Gemini 停不下来，它还在干活（日志在变）就接着等；连续 timeout 秒没动静才放弃，
         另外最长不超过 timeout 的 GEMINI_MAX_FACTOR 倍。"""
+        if expected_prompt is not None:
+            expected_prompt = expected_prompt.replace("\r\n", "\n")
         start = time.time()
         hard_deadline = start + timeout * GEMINI_MAX_FACTOR
         stable = self.stable_seconds()
@@ -2468,11 +2507,8 @@ class AntigravityAgent(Agent):
                     last_size, stable_since = size, time.time()
                     last_activity = stable_since
             new = self._read_steps(p)[after:]
-            if after:
-                # 续接前同一原生会话可能还有迟到的旧步骤。新用户消息才是本轮起点。
-                boundary = next((i for i, step in enumerate(new) if step.get("type") == "USER_INPUT"
-                                 and step.get("source") == "USER_EXPLICIT"), len(new))
-                new = new[boundary:]
+            if after or expected_prompt is not None:
+                new = self._followup_steps(self._latest_steps(new), expected_prompt)
             stopping = bool(handle and handle.cancelled)
             if stopping:
                 # 只收下停止前已写入当前回合的最终正文。停止后的客户端输出不会补进会议。
