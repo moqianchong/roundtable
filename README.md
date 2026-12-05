@@ -38,7 +38,7 @@ Starting in 2.2.0, agents are asked to reply in the language of your question. A
 | **Review** | One agent drafts while the others review it. In relay mode, each agent improves the previous agent’s result in turn. |
 | **Debate** | Two or more agents answer independently, challenge each other’s reasoning, and vote on proposals. Each agent can approve multiple drafts and mark a first choice. |
 
-Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation. When a debate question explicitly asks for web research, DeepSeek starts with its available web tools and can check local sources in later steps.
+Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation. When a debate question explicitly asks for web research, DeepSeek starts with its available web tools and can check local sources in later steps. If DeepSeek returns only tool-call markup, Roundtable marks the reply as failed. Any public preliminary conclusion appears separately and does not count as a debate response or vote.
 
 ## Connect agents
 

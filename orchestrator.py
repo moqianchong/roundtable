@@ -14,7 +14,10 @@ from copy import deepcopy
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
-from agents import AgentCancelled, AgentError, AgentTimeout, ConversationSessions, RunHandle, session_title
+from agents import (
+    AgentCancelled, AgentError, AgentTimeout, ConversationSessions, DeepSeekToolOnlyReply,
+    RunHandle, is_deepseek_tool_only, session_title,
+)
 import debate_tie_flow
 from tools.attachment_scope import SelectedFiles
 
@@ -130,6 +133,17 @@ def clip(s: str, n: int = MAX_CTX) -> str:
     if len(s) <= n:
         return s
     return f"{s[:n // 2]}\n…（已截断，原文共 {len(s)} 字）…\n{s[-n // 2:]}"
+
+
+def _history_events(events):
+    """旧版曾把纯工具标记存为回答。构造上下文时按失败处理，原始卡片和事件编号保留。"""
+    history = []
+    for event in events:
+        if (event.get("agent") == "deepseek" and event.get("kind") == "output"
+                and is_deepseek_tool_only(event.get("text") or "")):
+            event = dict(event, kind="error", text="DeepSeek 仅返回工具标记，未交最终答复。")
+        history.append(event)
+    return history
 
 
 def _debate_coverage(events, own_outputs):
@@ -1205,7 +1219,7 @@ class Orchestrator:
         deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
         model = (job.opts.get("models") or {}).get(key) or agent.default_model()
         with job.lock:
-            events = [] if card_summary else list(job.events)
+            events = [] if card_summary else _history_events(job.events)
         users = [e["i"] for e in events if e["kind"] == "user"]
         session_key = agent.session_key(model)
         tree = None
@@ -1339,7 +1353,10 @@ class Orchestrator:
                 job.set_agent_state(key, "cancelled")
                 job.emit(key, "error", "已取消", title)
                 raise AgentCancelled("已取消") from e
-            if self.cfg.get("auto_resume_quota", True) is not False and getattr(job, "_quota_waits", {}).get(key, 0) < 2:
+            if isinstance(e, DeepSeekToolOnlyReply):
+                if e.checkpoint:
+                    job.emit(key, "notice", f"未交最终答复。阶段结论：{e.checkpoint}", title)
+            elif self.cfg.get("auto_resume_quota", True) is not False and getattr(job, "_quota_waits", {}).get(key, 0) < 2:
                 try:
                     until = agent.quota_reset(str(e))
                 except Exception:
@@ -2965,7 +2982,7 @@ class Orchestrator:
         if not Orchestrator._continues_disagreements(job.turn_prompt):
             return ""
         with job.lock:
-            events = list(job.events)
+            events = _history_events(job.events)
         users = [e for e in events if e.get("kind") == "user"]
         if (len(users) < 2 or users[-2].get("title") not in ("辩论", "debate") or not JOB_ID_RE.fullmatch(job.id)):
             return ""

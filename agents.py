@@ -38,6 +38,14 @@ class AgentCancelled(AgentError):
     """用户取消了整场任务。"""
 
 
+class DeepSeekToolOnlyReply(AgentError):
+    """本轮交回了工具标记。阶段结论与用于判定登录、额度和重试的错误消息分开。"""
+
+    def __init__(self, checkpoint=""):
+        super().__init__("DeepSeek 只返回了工具标记，未提交最终答复。")
+        self.checkpoint = checkpoint
+
+
 class AgentTimeout(AgentError):
     """单个成员这次调用超时；不影响其他成员。"""
 
@@ -2710,6 +2718,23 @@ class DshProjects:
             return new or (["(relocate)"] if moved else ["(title)"] if renamed else [])
 
 
+_DSML_TAG = re.compile(r"<(?P<close>/?)\s*[|｜]{1,2}DSML[|｜]{1,2}\s*"
+                       r"(?P<name>(?:function_|tool_)?calls|invoke|parameter)\b[^>]*>", re.I)
+
+
+def is_deepseek_tool_only(text):
+    """只识别占据整份答复的工具标记；参数作为不透明文本，不执行。"""
+    if not isinstance(text, str) or not text.lstrip().startswith("<"):
+        return False
+    end = depth = 0
+    for tag in _DSML_TAG.finditer(text):
+        if not depth and (text[end:tag.start()].strip() or tag["close"] or tag["name"].lower() == "parameter"):
+            return False
+        depth += -1 if tag["close"] else 1
+        end = tag.end()
+    return bool(end) and not text[end:].strip() and depth == 0
+
+
 class DeepSeekAgent(Agent):
     """DeepSeek Harness 自带的命令行 dsh，用 headless 模式：一次一问、输出 JSON 事件、按会话 ID 续接。
 
@@ -3103,7 +3128,7 @@ class DeepSeekAgent(Agent):
                                 out = self._run_events(base + ["--session-id", new, "-"], prompt, cwd, timeout, handle, env, key, model)
                                 _notice(self.COPIED_NOTE.strip())
                                 return out
-                            except (AgentCancelled, AgentTimeout):
+                            except (AgentCancelled, AgentTimeout, DeepSeekToolOnlyReply):
                                 raise
                             except AgentError:
                                 _store().set(key, sid, self.session_name(model))   # 复制的那份不能用：退回下面的摘要接续
@@ -3124,11 +3149,12 @@ class DeepSeekAgent(Agent):
                 pass
 
     @staticmethod
-    def _opening_checkpoint(stdout, cwd):
+    def _opening_checkpoint(stdout, cwd=None, *, completed=False):
         """只从本次 NDJSON 的完整公开 text 记录恢复独立声明，不读思考、工具或最终错误。"""
         body, sid = "", ""
         header_seen = False
-        fence = ""
+        fence, finished_body = "", ""
+        tool_depth = 0
         for raw in io.BytesIO(stdout):
             if not raw.endswith(b"\n"):
                 break
@@ -3142,7 +3168,7 @@ class DeepSeekAgent(Agent):
             if kind == "session":
                 native = event.get("sessionId")
                 here = event.get("cwd")
-                if (not header_seen and not event.get("truncated") and isinstance(native, str)
+                if (cwd is not None and not header_seen and not event.get("truncated") and isinstance(native, str)
                         and re.fullmatch(r"session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", native)
                         and isinstance(here, str) and os.path.isabs(here) and "\0" not in here
                         and os.path.normcase(os.path.realpath(here)) == os.path.normcase(os.path.realpath(cwd))):
@@ -3151,16 +3177,26 @@ class DeepSeekAgent(Agent):
                     sid = ""
                 header_seen = True
             elif kind == "final":
-                return "", ""
+                if not completed:
+                    return "", ""
+                reason = event.get("reason")
+                finished_body = body if isinstance(reason, dict) and reason.get("kind") in ("completed", "stop") else ""
+                body, fence, tool_depth = "", "", 0
             elif kind == "status":
                 if event.get("phase") == "turn_start":
-                    body, fence = "", ""
+                    body, fence, tool_depth = "", "", 0
                 elif event.get("phase") == "turn_end":
                     reason = event.get("reason")
                     if not isinstance(reason, dict) or reason.get("kind") != "completed":
-                        return "", ""
+                        if not completed:
+                            return "", ""
+                        body, fence, tool_depth = "", "", 0
             elif kind == "text" and not event.get("truncated") and isinstance(event.get("text"), str):
                 for line in event["text"].splitlines():
+                    if not fence and (tool_depth or _DSML_TAG.search(line)):
+                        for tag in _DSML_TAG.finditer(line):
+                            tool_depth = max(0, tool_depth + (-1 if tag["close"] else 1))
+                        continue  # 参数里即使出现独立的“阶段结论”也不是公开声明。
                     mark = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
                     if mark:
                         if not fence:
@@ -3179,7 +3215,7 @@ class DeepSeekAgent(Agent):
                                             candidate)):
                         continue
                     body = candidate
-        return body, sid
+        return (finished_body if completed else body), sid
 
     def _run_events(self, cmd, text, cwd, timeout, handle, env, key, model):
         checkpoint = None
@@ -3317,7 +3353,8 @@ class DeepSeekAgent(Agent):
             elif t == "assistant/message" and cur is not None:
                 texts = [c.get("text", "") for c in ((d.get("message") or {}).get("content") or []) if c.get("type") == "text"]
                 if texts and texts[-1].strip():
-                    cur["answer"] = texts[-1].strip()      # 一轮里最后一段文字就是给用户的回答
+                    last = texts[-1].strip()
+                    cur["answer"] = "" if is_deepseek_tool_only(last) else last
         return turns
 
     def handoff(self, sid, cwd):
@@ -3405,6 +3442,9 @@ class DeepSeekAgent(Agent):
                              + RAW_MARK + out[-3000:])
         DeepSeekAgent._balance_stale = True           # 花了钱，下次显示时重新查余额
         text = final.get("text") or (texts[-1] if texts else "")
+        if is_deepseek_tool_only(text):
+            body, _ = self._opening_checkpoint(out.encode("utf-8") + b"\n", completed=True)
+            raise DeepSeekToolOnlyReply(body)
         return text or "（DeepSeek 没有给出文字回复）"
 
 

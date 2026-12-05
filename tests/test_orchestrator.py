@@ -252,6 +252,9 @@ class RecordingSeat(CodexAgent):
 
 
 class TestDebateCatchUp(unittest.TestCase):
+    old_tool_reply = ('<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="glob">'
+                      '</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -283,6 +286,36 @@ class TestDebateCatchUp(unittest.TestCase):
         review = self.seats["peer"].prompts[0]
         self.assertIn("结论：通过", review)
         self.assertIn(orchestrator.REPLY_LANGUAGE, review)
+
+    def test_followup_skips_old_deepseek_tool_card_and_keeps_other_history(self):
+        job = self.turn("direct", "先核对资料", ["peer"])
+        job.emit("deepseek", "output", self.old_tool_reply, "回复")
+        old_index = job.events[-1]["i"]
+        job.emit("deepseek", "output", "资料不全。", "回复")
+        self.turn("direct", "请接着核对", ["newcomer"], job=job)
+        prompt = self.seats["newcomer"].prompts[0]
+        self.assertNotIn(self.old_tool_reply, prompt)
+        self.assertIn("资料不全。", prompt)
+        self.assertIn("【peer发言1】", prompt)
+        self.assertEqual(job.events[old_index]["text"], self.old_tool_reply)
+        self.assertEqual(job.events[old_index]["kind"], "output")
+
+    def test_cancelled_debate_agenda_skips_old_tool_card_and_keeps_event_references(self):
+        self.seats["codex"].replies[3] = "共识：保留导出\n分歧：是否支持批量导出"
+        job = self.turn("debate", "导出怎么做", ["codex", "peer"], {"lead": "codex"})
+        job.emit("user", "user", "继续讨论分歧", "辩论")
+        stage = "第 1 轮 · 各自回答"
+        for key, answer in (("deepseek", self.old_tool_reply), ("peer", "支持分批导出。")):
+            job.emit(key, "start", "", stage)
+            job.emit(key, "output", answer, stage)
+        peer_index = job.events[-1]["i"]
+        job.emit("system", "info", "已取消")
+        self.turn("debate", "继续讨论分歧", ["codex", "newcomer"], {"lead": "codex"}, job)
+        prompt = self.seats["newcomer"].prompts[0]
+        self.assertIn("deepseek 没有交回发言", prompt)
+        self.assertNotIn(self.old_tool_reply, prompt)
+        self.assertIn(f"peer 第 1 轮（事件 {peer_index}）", prompt)
+        self.assertIn("支持分批导出。", prompt)
 
     def test_reopened_incremental_summary_includes_original_language_request(self):
         seat = self.seats["codex"]
@@ -1631,6 +1664,42 @@ class TestDeepSeekDebateOpening(unittest.TestCase):
 
 
 class TestDebateWithMissingVotes(unittest.TestCase):
+
+    def test_tool_only_deepseek_reply_preserves_checkpoint_without_joining_next_round(self):
+        from agents import DeepSeekAgent
+
+        marker = '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="glob"></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>'
+        preliminary = "阶段结论：已有数据支持方案甲，还需核实一项约束。"
+        for stage in (preliminary, ""):
+            with self.subTest(has_stage=bool(stage)), tempfile.TemporaryDirectory() as ws:
+                members = ["codex", "peer", "deepseek"]
+                eng, job = make_engine("debate", members, ws, {"rounds": 1})
+                rows = [{"type": "text", "text": stage}, {"type": "final", "reason": {"kind": "completed"}, "text": marker}]
+                stdout = "\n".join(json.dumps(row) for row in rows) + "\n"
+
+                def replay(prompt, workspace, write, timeout, handle, **kw):
+                    with patch("agents._run", return_value=(stdout, "")), patch("agents._LOCAL.deepseek_debate_opening", True, create=True):
+                        return DeepSeekAgent({})._run_events([], prompt, workspace, timeout, handle, None, "test", "deepseek-flash")
+
+                eng.agents["deepseek"].ask.side_effect = replay
+                for peer in members[:2]:
+                    eng.agents[peer].ask.return_value = "表决稿：先做校验。\n表决稿结束"
+                eng._run(job)
+                self.assertEqual(job.agent_state["deepseek"]["state"], "failed")
+                events = [e for e in job.events if e["agent"] == "deepseek"]
+                self.assertEqual([e["kind"] for e in events], ["start", "notice", "error"] if stage else ["start", "error"])
+                if stage:
+                    self.assertIn(stage, events[1]["text"])
+                self.assertNotIn("DSML", "".join(e["text"] for e in events))
+                self.assertEqual(eng.agents["deepseek"].ask.call_count, 1)
+                for peer in members[:2]:
+                    calls = eng.agents[peer].ask.call_args_list
+                    self.assertGreaterEqual(len(calls), 2)
+                    for call in calls[1:]:
+                        for prompt in (call.args[0], call.kwargs["fresh_prompt"]):
+                            self.assertNotIn("DSML", prompt)
+                            self.assertNotIn(preliminary, prompt)
+
     def test_unchanged_stance_with_reason_still_requires_one_exact_ballot(self):
         ref = "T13-R2-gemini"
         vote = f"表决：同意 {ref}"

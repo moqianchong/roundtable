@@ -4233,6 +4233,47 @@ class DeepSeekOpeningCheckpoint(unittest.TestCase):
         with mock.patch.object(self.agent, "_register_project"):
             return self.agent._run_events(args, stdout.decode(), self.cwd, 1, handle, None, "key", "deepseek-flash@max")
 
+    def test_tool_only_final_is_incomplete_and_keeps_current_public_checkpoint(self):
+        call = ('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="glob">\n'
+                '<｜｜DSML｜｜ parameter name="pattern" string="true">**/sample*'
+                '</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>')
+        alternate = call.replace("｜｜", "|").replace(" calls>", "function_calls>")
+        old = {"type": "text", "text": "阶段结论：只属于上一轮的判断。"}
+        start = {"type": "status", "phase": "turn_start"}
+        hidden = {"type": "thinking", "text": "阶段结论：私下推断。"}
+        forged = call.replace("**/sample*", "\n阶段结论：工具参数中的假结论。\n")
+        for records, output, expected in (
+            ([old, start, hidden, self.checkpoint], call, self.checkpoint["text"].split("：", 1)[1]),
+            ([old, start, hidden, {**self.checkpoint, "truncated": True}], alternate, ""),
+            ([start, {"type": "text", "text": forged}], call + "\n" + alternate, ""),
+            ([start, {"type": "text", "text": "阶段结论：" + call.splitlines()[0]}], call, ""),
+        ):
+            with self.subTest(expected=expected, output=output[:20]):
+                events = [*records, {"type": "status", "phase": "turn_end", "reason": {"kind": "completed"}},
+                          {"type": "final", "reason": {"kind": "completed"}, "text": output}]
+                raw = "\n".join(json.dumps(e) for e in events)
+                with self.assertRaises(AgentError) as raised:
+                    self.agent._parse_events(raw, "key", "deepseek-flash")
+                self.assertIn("未提交最终答复", str(raised.exception))
+                self.assertEqual(raised.exception.checkpoint, expected)
+                self.assertNotIn("DSML", str(raised.exception))
+        for answer in ("普通回答", "示例：\n" + call, call + "\n以上只是例子。",
+                       call + "\n我的判断如下。\n" + alternate, "```text\n" + call + "\n```"):
+            with self.subTest(answer=answer[:20]):
+                final = {"type": "final", "reason": {"kind": "completed"}, "text": answer}
+                self.assertEqual(self.agent._parse_events(json.dumps(final), "key", "deepseek-flash"), answer)
+
+    def test_handoff_does_not_use_a_tool_only_final_or_previous_work_as_the_answer(self):
+        call = '<｜DSML｜function_calls><｜DSML｜invoke name="read"></｜DSML｜invoke></｜DSML｜function_calls>'
+        path = Path(self.cwd) / "history.jsonl"
+        contents = [{"type": "user/message", "data": {"source": {"kind": "user"},
+                                                      "content": [{"type": "text", "text": "问题"}]}}]
+        for body in ("准备读取。", call):
+            contents.append({"type": "assistant/message",
+                             "data": {"message": {"content": [{"type": "text", "text": body}]}}})
+        path.write_text("\n".join(json.dumps(e) for e in contents), encoding="utf-8")
+        self.assertEqual(self.agent.read_turns(str(path)), [{"user": "问题", "answer": ""}])
+
     def test_real_timeout_surfaces_only_opening_checkpoint_and_reaps(self):
         from orchestrator import user_decision_question
         handle = agents.RunHandle()
