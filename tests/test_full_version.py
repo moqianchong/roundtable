@@ -1112,6 +1112,50 @@ class FilesReader(unittest.TestCase):
         with self.assertRaises(self.d.ReadError):
             self.d.read_any(str(self.root / "missing.docx"))
 
+    def test_zip_members_read_through_mcp_with_pagination_and_formulas(self):
+        xml = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+        rel = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        book = self.make_zip("book.xlsx", {
+            "xl/workbook.xml": f'<workbook {xml} {rel}><sheets><sheet name="表" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/s.xml"/></Relationships>',
+            "xl/worksheets/s.xml": f'<worksheet {xml}><sheetData><row r="1"><c r="B1"><f>2+3</f><v>5</v></c></row></sheetData></worksheet>',
+        })
+        member = "資料/振動の計算.xlsx"
+        text_member = "資料/本文.txt"
+        archive = self.make_zip("講義.zip", {member: book.read_bytes(), text_member: ("a" * 1000 + "振動本文").encode()})
+        def call(**kwargs):
+            args = {"path": str(archive), **kwargs}
+            return self.d.handle({"method": "tools/call", "id": 1, "params": {"name": "read_any_file", "arguments": args}})["result"]
+        self.assertIn(member, call()["content"][0]["text"])
+        self.assertIn("=2+3", call(member=member)["content"][0]["text"])
+        self.assertIn("振動本文", call(member=text_member, offset=1000)["content"][0]["text"])
+        self.assertTrue(call(member="不存在.txt")["isError"])
+        self.assertEqual({p.name for p in self.root.iterdir()}, {archive.name, book.name})
+        with tempfile.TemporaryDirectory() as other:
+            denied = Path(other, archive.name)
+            shutil.copyfile(archive, denied)
+            self.assertTrue(call(path=str(denied), member=text_member)["isError"])
+
+    def test_zip_member_choice_rejects_ambiguous_and_large_items(self):
+        path = self.make_zip("files.zip", {"notes/a.txt": "one", "sample.txt": "1234"})
+        with zipfile.ZipFile(path, "a") as archive, self.assertWarns(UserWarning):
+            archive.writestr("notes/a.txt", "two")
+        with self.assertRaises(self.d.ReadError):
+            self.d.read_any(str(path), member="notes/a.txt")
+        with mock.patch.object(self.d, "ZIP_MEMBER_LIMIT", 3):
+            with self.assertRaises(self.d.ReadError):
+                self.d.read_any(str(path), member="sample.txt")
+
+    def test_zip_member_legacy_japanese_names_and_inner_office_limits(self):
+        name = "配布/はじめに.txt"
+        encoded = zipfile.ZipInfo(name.encode("cp932").decode("cp437"))
+        self.assertEqual(self.d.zip_member_name(encoded), name)
+        inner = self.make_zip("inside.xlsx", {"xl/workbook.xml": "test"})
+        outer = self.make_zip("material.zip", {"workbook.xlsx": inner.read_bytes()})
+        with mock.patch.object(self.d, "OFFICE_EXPANDED_LIMIT", 3):
+            with self.assertRaisesRegex(self.d.ReadError, "Office"):
+                self.d.read_any(str(outer), member="workbook.xlsx")
+
     def test_mcp_protocol(self):
         init = self.d.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")

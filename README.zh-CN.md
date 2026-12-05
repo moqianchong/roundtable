@@ -184,7 +184,9 @@ DeepSeek 在只读任务中可以浏览共享工作区、成员项目和本轮�
 把要参考的文件或目录加到本轮，成员按各自工具的权限读取。Claude 在只读轮次对 Read、Grep 和 Glob 应用当前用户的凭据保护，涵盖 Claude、Codex、Gemini、DeepSeek 的已知登录文件和 SSH 目录。只读轮次里 Claude 还能运行单条只读 git 命令（log、show、status、diff、ls-files 等），由钩子逐条核对：不能串联、重定向，不能带写文件或读仓库外文件的选项（如 `--output`、`--no-index`）。隔离分工里只读席位仍不能运行命令。
 Claude 还配有只读附件工具（`tools/docreader_mcp.py`），支持
 Word / Excel / PowerPoint（直接解析 .docx、.xlsx、.pptx；旧 .xls 由 xlrd 读取工作表和已缓存的值，无法读取时提示转换；旧 .doc 和 .ppt 请先转换为对应新格式）。读取附件不会启动本机 Office。还支持 PDF（Poppler 或 pypdfium2）、图片、视频（基本信息 + 抽几帧画面，用 imageio-ffmpeg 自带的 ffmpeg）、
-音频、zip 压缩包、其他二进制文件。附件工具只读取本轮开放的来源，也会检查凭据路径。
+音频、ZIP 压缩包、其他二进制文件。对于 ZIP，Claude 可以先列目录，再将包内文件名填入附件工具的 `member` 参数来读取正文。附件工具只读取本轮开放的来源，也会检查凭据路径。
+
+辩论和普通问答都支持 ZIP 附件。圆桌会在本轮为成员准备索引，可按包内文件名寻找 PDF、表格和文本资料。同一对话里继续提问时，仍能引用先前上传的 ZIP。通过“选文件”添加的外部 ZIP 按本轮选定的路径处理。
 
 ### 允许改文件
 

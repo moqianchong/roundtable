@@ -87,6 +87,7 @@ tests/test_prepare_source.py
 tests/test_review_regressions.py
 tests/test_server.py
 tests/test_tie_flow.py
+tests/test_zip_materials.py
 tools/attachment_scope.py
 tools/build_setup.ps1
 tools/docreader_mcp.py
@@ -100,6 +101,7 @@ tools/move_root.py
 tools/open_app.cs
 tools/prepare_source.py
 tools/run_tests.py
+tools/zip_materials.py
 uninstall.ps1
 update.ps1
 安装.bat

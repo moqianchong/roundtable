@@ -13,6 +13,7 @@ import uuid
 from copy import deepcopy
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 from agents import (
     AgentCancelled, AgentError, AgentTimeout, ConversationSessions, DeepSeekToolOnlyReply,
@@ -20,6 +21,7 @@ from agents import (
 )
 import debate_tie_flow
 from tools.attachment_scope import SelectedFiles
+from tools.zip_materials import prepare_zip_materials
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_CTX = 12000  # 拼进提示词的上一轮输出最多保留多少字符
@@ -340,6 +342,12 @@ class Job:
         if isinstance(old, list):
             have = {(r.get("turn"), r.get("path")) for r in job.kept_dirs if isinstance(r, dict)}
             job.kept_dirs = list(job.kept_dirs) + [r for r in old if isinstance(r, dict) and (r.get("turn"), r.get("path")) not in have]
+        # Older saves kept the last turn's uploads in job.files only. Preserve
+        # these structured paths before the next follow-up replaces that field.
+        last_zip_uploads = [f for f in (job.files or []) if isinstance(f, str) and f.lower().endswith(".zip")]
+        if last_zip_uploads:
+            last_user = next(e for e in reversed(job.events) if e.get("kind") == "user")
+            last_user.setdefault("zip_uploads", last_zip_uploads)
         job.deleted = False
         job.save_failed = False
         job._bind_sessions()
@@ -453,9 +461,11 @@ class Job:
         self.events.append({"i": len(self.events), "agent": agent, "kind": kind,
                             "title": title, "text": text, "ts": time.time()})
 
-    def emit(self, agent, kind, text, title="", *, session_id=None, card_id=None, card_summary=False):
+    def emit(self, agent, kind, text, title="", *, session_id=None, card_id=None, card_summary=False, zip_uploads=None):
         with self.lock:
             self._append_event_locked(agent, kind, text, title)
+            if zip_uploads is not None:
+                self.events[-1]["zip_uploads"] = zip_uploads
             if session_id is not None:
                 self.events[-1]["session_id"] = session_id
             if card_id is not None:
@@ -991,7 +1001,8 @@ class Orchestrator:
             shown += "\n\n" + "\n".join(f"📎 `{f}`" for f in files_copy)
         if opts_copy.get("paths"):
             shown += "\n\n" + "\n".join(f"📁 `{p}`" for p in opts_copy["paths"])
-        job.emit("user", "user", shown, self.MODE_NAMES.get(mode, mode))
+        zip_uploads = [path for path in files_copy if path.lower().endswith(".zip")]
+        job.emit("user", "user", shown, self.MODE_NAMES.get(mode, mode), zip_uploads=zip_uploads)
         t = threading.Thread(target=self._run, args=(job,), daemon=True)
         job._thread = t
         t.start()
@@ -1028,7 +1039,12 @@ class Orchestrator:
         try:
             handler = {"direct": self._direct, "collab": self._collab, "review": self._review,
                        "debate": self._debate, "pipeline": self._pipeline}[job.mode]
-            res = handler(job)
+            with prepare_zip_materials(job, self.workspace) as material_dirs:
+                job._zip_material_dirs = material_dirs
+                try:
+                    res = handler(job)
+                finally:
+                    job._zip_material_dirs = None
             if job.handle.cancelled:
                 state, msg = "cancelled", "已取消"
             elif isinstance(res, tuple) and len(res) == 2:
@@ -1313,19 +1329,30 @@ class Orchestrator:
                 elif not os.path.isdir(path) or any(r.get("kind") == "file" and _norm_path(r["path"]) == _norm_path(path)
                                                      for r in job.attachment_sources):
                     raise AgentError("选定的附件已移动或类型已改变，请重新选择")
-            with SelectedFiles(selected) as files:
+            # Standalone retries and reassigned cards run outside the main turn.
+            current = getattr(job, "_zip_material_dirs", None)
+            materials = prepare_zip_materials(job, self.workspace) if current is None else nullcontext(current)
+            with SelectedFiles(selected) as files, materials as material_dirs:
                 def task_text(value):
-                    if not value or not files.copies:
+                    if not value:
                         return value
-                    note = "本轮单文件附件只使用以下副本路径，其他目录未获授权。"
-                    return note + "\n" + "\n".join(str(item[0]) for item in files.copies.values()) + "\n\n" + files.translate(value)
+                    if files.copies:
+                        note = "本轮单文件附件只使用以下副本路径，其他目录未获授权。"
+                        value = note + "\n" + "\n".join(str(item[0]) for item in files.copies.values()) + "\n\n" + files.translate(value)
+                    if material_dirs:
+                        indexes = "\n".join(os.path.join(d, "INDEX.md") for d in material_dirs)
+                        value += "\n\nZIP 附件已备好。请读取以下索引，再按包内路径查阅正文或原件。引用时注明包内文件名、页码或工作表。\n" + indexes
+                    return value
+
+                read_paths = [files.translate(p) for p in job.opts.get("paths") or []] if tree else []
 
                 out = agent.ask(
                     task_text(prompt), self.workspace, write, int(self.cfg.get("timeout", 900)), job.handle,
                     model=model, sessions=sessions or job.agent_sessions,
-                    **({"isolated_worktree": tree, "read_paths": [files.translate(p) for p in job.opts.get("paths") or []]} if tree else {}),
+                    **({"isolated_worktree": tree} if tree else {}),
+                    **({"read_paths": read_paths + material_dirs} if tree or material_dirs else {}),
                     **({"scoped_files": True} if files.copies and write and not tree else {}),
-                    extra_dirs=allowed_dirs if tree else allowed_dirs + files.directories, stats=call_stats,
+                    extra_dirs=allowed_dirs if tree else allowed_dirs + files.directories + material_dirs, stats=call_stats,
                     preamble=(f"你是圆桌成员。本轮工作目录和唯一可写目录是 {tree}。共享目录 {self.workspace} 只供读取附件。"
                               if tree else PREAMBLE.format(ws=self.workspace)),
                     fresh_prompt=task_text(fresh_prompt), expected_session_id=expected_session_id,

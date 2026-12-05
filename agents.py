@@ -54,7 +54,7 @@ class AgentTimeout(AgentError):
 FILES_SERVER = "roundtable_files"
 FILES_TOOL = f"mcp__{FILES_SERVER}__read_any_file"
 FILES_HINT = (f"读不了的文件（Word / Excel / PowerPoint、旧版 .doc/.xls/.ppt、视频、音频、zip 压缩包、其他二进制文件），"
-              f"用 {FILES_TOOL} 工具读取（只读，不会修改文件）；文本、图片、PDF 也可以照常用 Read。")
+              f"用 {FILES_TOOL} 工具读取（只读，不会修改文件）；读 ZIP 时先列出成员，再用同一工具的 member 参数读取包内文档。文本、图片、PDF 也可以照常用 Read。")
 
 # 错误消息里“给人看的一句话”和“原始输出”之间的分隔；页面按它把原始输出折叠起来
 RAW_MARK = "\n\n【原始输出】\n"

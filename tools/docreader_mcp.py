@@ -11,7 +11,7 @@
 - 图片：缩放后直接作为图片返回
 - 视频：基本信息 + 均匀抽取的几帧画面（需要 ffmpeg；没有时只给基本信息并说明怎么装）
 - 音频：基本信息
-- 压缩包（.zip）：列出里面的文件
+- 压缩包（.zip）：列出成员，用 member 选择文档、图片或文本，直接读取内容
 - 文本、代码、数据文件：按编码自动识别
 - 其他任何文件：大小、类型和其中能认出的文字片段
 
@@ -28,13 +28,20 @@ import os
 import re
 import shlex
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
+from pathlib import PureWindowsPath
 import xml.etree.ElementTree as ET
 
 MAX_DEFAULT = 60000
+ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
+OFFICE_EXPANDED_LIMIT = 128 * 1024 * 1024
+OFFICE_ENTRY_LIMIT = 10000
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 NS = {
     "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -282,6 +289,8 @@ def docx_text(z):
 
 def _col_index(ref):
     m = re.match(r"[A-Z]+", ref or "")
+    if m and (len(m[0]) > 3 or (len(m[0]) == 3 and m[0] > "XFD")):
+        raise ReadError("工作表列号超出 Excel 的有效范围")
     n = 0
     for ch in (m.group(0) if m else ""):
         n = n * 26 + ord(ch) - 64
@@ -298,7 +307,7 @@ def xlsx_text(z, max_rows=2000):
     if "xl/_rels/workbook.xml.rels" in z.namelist():
         for rel in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")):
             rels[rel.get("Id")] = rel.get("Target")
-    out = []
+    out, used = [], 0
     for sheet in wb.findall("s:sheets/s:sheet", NS):
         target = rels.get(sheet.get("{%s}id" % NS["r"]), "")
         path = target.lstrip("/") if target.startswith("/") else "xl/" + target
@@ -321,6 +330,10 @@ def xlsx_text(z, max_rows=2000):
                         val = f"{val}（={f.text}）" if val else f"={f.text}"
                 cells[_col_index(c.get("r"))] = val
             if cells:
+                used += sum(len(value) for value in cells.values()) + max(cells) + 1
+                if used > 16 * 1024 * 1024:
+                    out.append("……（工作表文字达到读取上限，后续行未显示）")
+                    return "\n".join(out)
                 out.append("\t".join(cells.get(i, "") for i in range(max(cells) + 1)))
         if len(rows) > max_rows:
             out.append(f"……（共 {len(rows)} 行，只显示前 {max_rows} 行）")
@@ -346,12 +359,15 @@ def pptx_text(z):
     return "\n".join(out)
 
 
-def ooxml_text(path, ext):
+def ooxml_text(path, ext, *, max_rows=2000):
     with zipfile.ZipFile(path) as z:
+        infos = z.infolist()
+        if len(infos) > OFFICE_ENTRY_LIMIT or sum(i.file_size for i in infos) > OFFICE_EXPANDED_LIMIT:
+            raise ReadError("Office 文档内部文件数量或展开大小超过读取上限")
         if ext.startswith(".doc"):
             return docx_text(z)
         if ext.startswith(".xls"):
-            return xlsx_text(z)
+            return xlsx_text(z, max_rows=max_rows)
         return pptx_text(z)
 
 
@@ -432,19 +448,100 @@ def decode_text(raw):
     return raw.decode("utf-8", "replace")
 
 
+def zip_member_name(info):
+    name = info.orig_filename
+    if info.flag_bits & 0x800:
+        return name.replace("\\", "/")
+    raw = name.encode("cp437")
+    # Some Windows archivers put the actual UTF-8 name in the Unicode Path extra field.
+    extra = info.extra
+    while len(extra) >= 4:
+        tag, size = struct.unpack_from("<HH", extra)
+        data, extra = extra[4:4 + size], extra[4 + size:]
+        if (tag == 0x7075 and len(data) == size and size >= 5 and data[0] == 1
+                and int.from_bytes(data[1:5], "little") == zlib.crc32(raw)):
+            try:
+                return data[5:].decode("utf-8").replace("\\", "/")
+            except UnicodeDecodeError:
+                pass
+    if name.isascii():
+        return name.replace("\\", "/")
+    try:
+        return raw.decode("utf-8").replace("\\", "/")
+    except UnicodeDecodeError:
+        pass
+    # Unflagged legacy names have no authoritative code page. Prefer a Japanese
+    # reading when kana are present; retain the previous GBK fallback otherwise.
+    try:
+        japanese = raw.decode("cp932")
+    except UnicodeDecodeError:
+        japanese = ""
+    if re.search(r"[ぁ-ゖァ-ヺ]", japanese):
+        name = japanese
+    else:
+        for encoding in ("gbk", "cp932"):
+            try:
+                name = raw.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+    return name.replace("\\", "/")
+
+
+def zip_member_bytes(archive, info):
+    """Return one regular member, never interpreting its name as a host path."""
+    name = zip_member_name(info)
+    if (info.is_dir() or PureWindowsPath(name).drive or name.startswith("/") or ".." in name.split("/")
+            or ":" in name or any(ord(c) < 32 for c in name)
+            or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)):
+        raise ReadError("只能读取压缩包内的普通文件")
+    if info.flag_bits & 1:
+        raise ReadError("不支持加密的压缩包成员")
+    if info.file_size > ZIP_MEMBER_LIMIT:
+        raise ReadError("压缩包成员超过单文件读取上限")
+    try:
+        with archive.open(info) as stream:
+            data = stream.read(ZIP_MEMBER_LIMIT + 1)
+    except (RuntimeError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
+        raise ReadError("成员数据损坏或压缩方式不受支持") from exc
+    if len(data) != info.file_size or len(data) > ZIP_MEMBER_LIMIT:
+        raise ReadError("压缩包成员大小不符或超过读取上限")
+    return data
+
+
 def zip_listing(path):
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
         lines = [f"压缩包里共 {len(infos)} 项："]
         for i in infos[:2000]:
-            name = i.filename
-            if i.flag_bits & 0x800 == 0:   # 不是 UTF-8 文件名时，Windows 压缩包多半是 GBK
-                try:
-                    name = i.filename.encode("cp437").decode("gbk")
-                except (UnicodeEncodeError, UnicodeDecodeError):
-                    pass
-            lines.append(f"{name}\t{i.file_size} 字节")
-        return "\n".join(lines) + "\n（要看里面某个文件，请让用户解压后再读）"
+            lines.append(f"{zip_member_name(i)}\t{i.file_size} 字节")
+        if len(infos) > 2000:
+            lines.append("仅列出前 2000 项。")
+        return "\n".join(lines) + "\n（读取包内文档时，使用同一 path 并将完整成员路径传给 member。）"
+
+
+def read_zip_member(path, member, offset, max_chars):
+    if not isinstance(member, str) or not member:
+        raise ReadError("member 需要填写压缩包列表中的完整文件名")
+    with zipfile.ZipFile(path) as z:
+        matches = [item for item in z.infolist() if zip_member_name(item) == member]
+        if not matches:
+            raise ReadError("压缩包中找不到该成员，请使用列表中的完整路径")
+        if len(matches) != 1:
+            raise ReadError("压缩包内存在重名成员，无法唯一选定")
+        ext = os.path.splitext(member)[1].lower()
+        if ext not in OOXML | IMAGE_EXTS | TEXT_EXTS | {".xls", ".pdf"}:
+            raise ReadError(f"不支持直接预览该类型的压缩包成员：{ext or '无扩展名'}")
+        data = zip_member_bytes(z, matches[0])
+    if ext in TEXT_EXTS:
+        return page(decode_text(data), member, offset, max_chars)
+    # External readers take paths. Use a generated basename under a private
+    # temporary directory; member names only identify entries in the archive.
+    with tempfile.TemporaryDirectory(prefix="roundtable-member-") as temp:
+        local = os.path.join(temp, "document" + ext)
+        with open(local, "wb") as f:
+            f.write(data)
+        return _read_file(local, offset, max_chars, label=member, xlsx_rows=10000)
 
 
 def strings_preview(path, limit=4000):
@@ -566,7 +663,7 @@ def page(text, path, offset, max_chars):
     return [{"type": "text", "text": head + "\n\n" + part}]
 
 
-def read_any(path, offset=0, max_chars=MAX_DEFAULT, frames=6):
+def read_any(path, offset=0, max_chars=MAX_DEFAULT, frames=6, member=None):
     """返回 MCP 内容列表（文字和 / 或图片）。"""
     path = os.path.expandvars(os.path.expanduser(str(path).strip().strip('"')))
     if path.lower().startswith("file:///"):
@@ -578,23 +675,32 @@ def read_any(path, offset=0, max_chars=MAX_DEFAULT, frames=6):
         raise ReadError(f"这个位置不在本轮允许读取的文件夹里：{path}")
     if not os.path.exists(path):
         raise ReadError(f"找不到：{path}")
+    if member is not None:
+        if not os.path.isfile(path) or not zipfile.is_zipfile(path):
+            raise ReadError("member 只能用于 ZIP 压缩包")
+        return read_zip_member(path, member, offset, max_chars)
     if os.path.isdir(path):
         entries = sorted(e for e in os.listdir(path) if not protected(os.path.join(path, e)))
         lines = [f"{'📁' if os.path.isdir(os.path.join(path, e)) else '📄'} {e}" for e in entries[:2000]]
         return page(f"文件夹 {path} 里共 {len(entries)} 项：\n" + "\n".join(lines), path, offset, max_chars)
+    return _read_file(path, offset, max_chars, frames)
+
+
+def _read_file(path, offset=0, max_chars=MAX_DEFAULT, frames=6, *, label=None, xlsx_rows=2000):
+    label = label or path
     ext = os.path.splitext(path)[1].lower()
     if ext in OOXML:
-        return page(ooxml_text(path, ext), path, offset, max_chars)
+        return page(ooxml_text(path, ext, max_rows=xlsx_rows), label, offset, max_chars)
     if ext == ".xls":
-        return page(xls_text(path), path, offset, max_chars)
+        return page(xls_text(path), label, offset, max_chars)
     if ext in (".doc", ".ppt"):
         raise ReadError(f"请先将旧版 {ext} 文件转换为 {ext}x，再重新添加附件。")
     if ext == ".pdf":
-        return page(pdf_text(path), path, offset, max_chars)
+        return page(pdf_text(path), label, offset, max_chars)
     if ext in IMAGE_EXTS:
         with open(path, "rb") as f:
             data = f.read()
-        return [{"type": "text", "text": f"[{os.path.basename(path)}] 图片，{len(data)} 字节"}, image_content(data)]
+        return [{"type": "text", "text": f"[{os.path.basename(label)}] 图片，{len(data)} 字节"}, image_content(data)]
     if ext in VIDEO_EXTS:
         return video_content(path, frames)
     if ext in AUDIO_EXTS:
@@ -605,7 +711,7 @@ def read_any(path, offset=0, max_chars=MAX_DEFAULT, frames=6):
         head = f.read(8192)
     if ext in TEXT_EXTS or (head and b"\x00" not in head):
         with open(path, "rb") as f:
-            return page(decode_text(f.read(20 * 1024 * 1024)), path, offset, max_chars)
+            return page(decode_text(f.read(20 * 1024 * 1024)), label, offset, max_chars)
     if zipfile.is_zipfile(path):
         return page(zip_listing(path), path, offset, max_chars)
     size = os.path.getsize(path)
@@ -616,12 +722,13 @@ def read_any(path, offset=0, max_chars=MAX_DEFAULT, frames=6):
 TOOL = {
     "name": "read_any_file",
     "description": ("只读地读取任意文件，转成你能看的文字或图片：Word / Excel / PowerPoint（新格式及旧版 .xls；.doc 和 .ppt 请先转换）、PDF、图片、"
-                    "视频（基本信息 + 抽取几帧画面）、音频（基本信息）、zip 压缩包（文件列表）、文本和代码，以及其他二进制文件的基本信息。"
+                    "视频（基本信息 + 抽取几帧画面）、音频（基本信息）、ZIP（列目录，用 member 读取包内文档、图片和文本）、文本和代码，以及其他二进制文件的基本信息。"
                     "也可以传文件夹路径列出内容。不会修改任何文件。长文档分段读：结果开头会写还有多少、下一段的 offset。"),
     "inputSchema": {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "文件或文件夹的完整路径（相对路径按共享工作区算）"},
+            "member": {"type": "string", "description": "ZIP 内的完整成员路径，原样使用列表中的名称；不填时列目录"},
             "offset": {"type": "integer", "description": "文字从第几个字开始（分段读长文档用），默认 0"},
             "max_chars": {"type": "integer", "description": "这次最多返回多少字，默认 60000"},
             "frames": {"type": "integer", "description": "视频抽几帧（1–12），默认 6"},
@@ -647,8 +754,9 @@ def handle(msg):
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "未知工具"}}
         a = params.get("arguments") or {}
         try:
-            result = {"content": read_any(a.get("path", ""), a.get("offset", 0), a.get("max_chars", MAX_DEFAULT), a.get("frames", 6))}
-        except (ReadError, OSError, zipfile.BadZipFile, ET.ParseError, KeyError, ValueError, subprocess.SubprocessError) as e:
+            result = {"content": read_any(a.get("path", ""), a.get("offset", 0), a.get("max_chars", MAX_DEFAULT), a.get("frames", 6), a.get("member"))}
+        except (ReadError, OSError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile, ET.ParseError,
+                KeyError, ValueError, subprocess.SubprocessError) as e:
             result = {"content": [{"type": "text", "text": f"读取失败：{e}"}], "isError": True}
     elif method == "ping":
         result = {}
